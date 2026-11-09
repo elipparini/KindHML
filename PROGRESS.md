@@ -1445,6 +1445,29 @@ DESIGN.md, "Solvers".
   address templates, disjunctive instances, targets, numeric witnesses, a subsection "Several
   cores"; appendix: the Instances lemma for disjunctions, a lemma on numeric instances.
 
+## Done (2026-11-09, with the user): `Liquidation_attack_any` in lending-int
+
+- **Property** (contracts/lending-int/spec.hml): the lending-real text with the fixed-point
+  terms; 4 ground-truth rows, all false. Argument: before any `accrue`, `idx == xr0 == 1000`
+  and amounts are exact, so only a liquidation, or a price change while a holds T1, increases
+  the net worth of a; v1, v3: every user healthy; v2: a holds no T1 and every user is healthy at
+  price 1; v4: a holds only `w0[a] == 1`, `p1 == 1`. After one `accrue`, `borrow(1)` adds
+  `1000 / 1100 == 0` scaled debt (gain 1). Bounded check by the reference interpreter (all
+  sequences of at most 3 calls of a, arguments -1..40): gain 0 in the 4 states, 3 after one
+  accrue.
+- **Run** (8 cores, one task at a time, 3600 s; runs/server/laa1/laa): v1 invalid 230 s, v3
+  254 s, v4 149 s (fuzz, 2 users, 6 transactions, oracle `null`: nobody sets the price or
+  accrues); v2 **unknown** at 3600 s.
+- **Why v2 stays open** (trace of one more run, which refuted it in 1281 s after the invariants):
+  the fuzzer proposes states where a gains by `setPrice(1)`, `liquidate`, `setPrice(p1)`
+  with `p1` = 100 or 19, outside the domain -1..3 of the bounded evaluation. Their exact check
+  is undecided (z3 gets 3/4 of the budget and fails; cvc5 needs about 70 s), so the candidate
+  stays pending, and the pending candidates are checked first with the whole fuzz window: the
+  2-user side did not search for 2 rounds (13 + 128 + 256 s). On true counterexample states
+  the exact check takes 19 s (2 users) and 55 s (3 users). Planned (with the user): (b) the
+  re-checks of pending candidates get only part of the fuzz window; then (a) the numbers of the
+  state in the domain of the bounded evaluation, checked on other rows (motivated by this row).
+
 ## Done (2026-11-06): mutations of the integer AMM families; the cost of the completion
 
 - **Mutations** (d2f4f2c): amm_int_v2-v5 and amm_simple_int_v2-v4, adapted from amm-real

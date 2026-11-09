@@ -4,6 +4,7 @@ lending_int.sol,Totals,true,
 lending_int.sol,Health_non_interference,true,
 lending_int.sol,Liquidation_defence,false,"u1 is the oracle: constructor(u1, 13, 1, 13), transfer1(u2, 1), u2 deposit1(1), deposit0(10), u2 borrow(10), transfer0(u2, 2), setPrice(1), accrue() twice: idx = 1210, the debt of u2 is 12 = w0[u2]; repay(12) removes 12000 / 1210 = 9 of its 10 scaled debt, and after every action of u2, u1 liquidates it with v = 1."
 lending_int.sol,Liquidation_attack,false,
+lending_int.sol,Liquidation_attack_any,false,"before any accrue, idx == xr0 == 1000 and amounts are exact; every user can be healthy, and then no call of a increases its net worth."
 lending_int.sol,Exchange_rate_monotone,false,
 lending_int.sol,Net_worth_preserved,false,
 lending_int.sol,Deposit_reversibility,false,
@@ -14,6 +15,7 @@ lending_int_v2.sol,Totals,true,
 lending_int_v2.sol,Health_non_interference,false,anyone can lower the price of the collateral.
 lending_int_v2.sol,Liquidation_defence,true,"a sets the price: very high if c1[a] > 0 (a becomes healthy), 1 if c1[a] == 0 (then 11 * v / 10 > c1[a])."
 lending_int_v2.sol,Liquidation_attack,false,"prices are integers: if 4 * c1[b] >= 5 * sdebt[b] * idx / 1000, b is healthy at every price."
+lending_int_v2.sol,Liquidation_attack_any,false,"prices are integers: before any accrue (idx == xr0 == 1000), if a holds no T1 and 4 * (c0[u] + c1[u]) >= 5 * sdebt[u] for every u, no call of a increases its net worth."
 lending_int_v2.sol,Exchange_rate_monotone,false,
 lending_int_v2.sol,Net_worth_preserved,false,
 lending_int_v2.sol,Deposit_reversibility,false,
@@ -24,6 +26,7 @@ lending_int_v3.sol,Totals,true,
 lending_int_v3.sol,Health_non_interference,true,
 lending_int_v3.sol,Liquidation_defence,false,
 lending_int_v3.sol,Liquidation_attack,false,
+lending_int_v3.sol,Liquidation_attack_any,false,"before any accrue, idx == xr0 == 1000 and amounts are exact; every user can be healthy, and then no call of a increases its net worth."
 lending_int_v3.sol,Exchange_rate_monotone,false,
 lending_int_v3.sol,Net_worth_preserved,false,
 lending_int_v3.sol,Deposit_reversibility,false,
@@ -34,6 +37,7 @@ lending_int_v4.sol,Totals,true,
 lending_int_v4.sol,Health_non_interference,false,"with idx = 1100 and p1 = 1, liquidate(a, 1) seizes 1 token of T1 and removes 1000 / 1100 = 0 scaled debt."
 lending_int_v4.sol,Liquidation_defence,false,
 lending_int_v4.sol,Liquidation_attack,false,"with w0[a] == 1, the liquidation seizes 11 / (10 * p1) tokens, worth at most 1."
+lending_int_v4.sol,Liquidation_attack_any,false,"before any accrue (idx == xr0 == 1000), with p1 == 1 and only w0[a] == 1 held by a, each liquidation by a gains 0, and a cannot borrow."
 lending_int_v4.sol,Exchange_rate_monotone,false,
 lending_int_v4.sol,Net_worth_preserved,false,
 lending_int_v4.sol,Deposit_reversibility,false,
