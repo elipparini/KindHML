@@ -1459,14 +1459,17 @@ DESIGN.md, "Solvers".
   254 s, v4 149 s (fuzz, 2 users, 6 transactions, oracle `null`: nobody sets the price or
   accrues); v2 **unknown** at 3600 s.
 - **Why v2 stays open** (trace of one more run, which refuted it in 1281 s after the invariants):
-  the fuzzer proposes states where a gains by `setPrice(1)`, `liquidate`, `setPrice(p1)`
-  with `p1` = 100 or 19, outside the domain -1..3 of the bounded evaluation. Their exact check
-  is undecided (z3 gets 3/4 of the budget and fails; cvc5 needs about 70 s), so the candidate
-  stays pending, and the pending candidates are checked first with the whole fuzz window: the
-  2-user side did not search for 2 rounds (13 + 128 + 256 s). On true counterexample states
-  the exact check takes 19 s (2 users) and 55 s (3 users). Planned (with the user): (b) the
-  re-checks of pending candidates get only part of the fuzz window; then (a) the numbers of the
-  state in the domain of the bounded evaluation, checked on other rows (motivated by this row).
+  the bounded evaluation of the property is `weakened` to its premise (the full one is too slow:
+  11 methods x 20 sampled argument records per call, three calls), so the fuzzer proposes every
+  state where the premise holds, e.g. states where a gains by `setPrice(1)`, `liquidate`,
+  `setPrice(p1)` (`p1` = 100 or 19). Their exact check is undecided (z3 gets 3/4 of the budget
+  and fails; cvc5 needs about 70 s), so the candidate stays pending, and the pending candidates
+  were checked first with the whole fuzz window: the 2-user side did not search for 2 rounds
+  (13 + 128 + 256 s). On true counterexample states the exact check takes 19 s (2 users) and
+  55 s (3 users).
+- **Pending candidates** (with the user): their checks again get at most half of the fuzz
+  window (`PENDING_SHARE`), the search the rest; test `test_the_checks_again_leave_time_to_the_search`
+  (crafted tests/contracts/fuzz/pending.sol; it fails with the whole window).
 
 ## Done (2026-11-06): mutations of the integer AMM families; the cost of the completion
 

@@ -198,6 +198,7 @@ FIRST_BUDGET = 4.0                  # seconds per task in the first round; doubl
 CHAIN_FIRST_ROUND = 30.0            # seconds of the first round of `_chain_rounds`
 PENDING_MAX = 2                     # undecided candidates of the fuzzer kept for later rounds
 PENDING_TRIES = 2                   # and the rounds in which each is checked again
+PENDING_SHARE = 0.5                 # at most this part of a fuzz window, the rest searches
 KIND2_LARGE = 4_000_000             # characters: a large program of Kind 2 (`_rounds`)
 KIND2_SHARE = 4                     # without a time limit, Kind 2 gets 4 budgets per round
 INVGEN_SECONDS = 2.0                # random testing that filters the generated invariants
@@ -1506,8 +1507,12 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                     witness_guide = True
                 # the undecided candidates of earlier rounds first, with this larger budget:
                 # on lending-simple-real Liquidation_attack_any, a candidate took 45-160 s to
-                # find and 12-15 s to encode, then Kind 2 refuted it in 31 s
-                o = check_pending(deadline_fuzz)
+                # find and 12-15 s to encode, then Kind 2 refuted it in 31 s. At most a part of
+                # the window (PENDING_SHARE), so that the search goes on: with all of it, a
+                # candidate where the property holds, whose exact check stayed undecided,
+                # stopped the search for PENDING_TRIES rounds (lending_int_v2
+                # Liquidation_attack_any, 2-user side: 13 + 128 + 256 s, 2026-11-09)
+                o = check_pending(time.time() + PENDING_SHARE * (deadline_fuzz - time.time()))
                 if o is not None:
                     return o
                 # first towards the counterexample to induction, if any, then at random; the

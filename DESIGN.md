@@ -420,7 +420,12 @@ while the rest of the time went to encodings and to Kind 2 runs without any answ
   started (measured: at least 1.5 s per MB for any answer on these programs; runs of 1-3 s gave
   none);
 * a candidate of the fuzzer whose exact check is undecided (its encoding takes 10-15 s) is kept,
-  with its program, and checked again in the next two rounds (at most 2 such candidates);
+  with its program, and checked again in the next two rounds (at most 2 such candidates), in at
+  most half of the fuzz window of the round (PENDING_SHARE; 2026-11-09): with the whole window,
+  a candidate where the property holds but the solvers give up stopped the search for two rounds
+  (lending_int_v2 `Liquidation_attack_any`, whose bounded evaluation is `weakened` to its
+  premise: states where a gains by `setPrice(1)`, `liquidate`, `setPrice(p1)`; z3 gave up,
+  cvc5 needed about 70 s);
 * with a program of Kind 2 on the transition system larger than KIND2_LARGE = 4 MB, fuzzing gets
   the share of Kind 2 (4 budgets) and Kind 2 1 budget, as for the checks by z3 directly: Kind 2
   gave no answer on these programs in 60 s; the rows it decided in run E had programs of at most
