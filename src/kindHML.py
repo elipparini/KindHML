@@ -58,6 +58,10 @@ def main() -> int:
     ap.add_argument("--from_scratch", action="store_true",
                     help="check each property from scratch, without the invariants or other"
                          " results of the properties before it (default: they are shared)")
+    ap.add_argument("--kind2_invariants", choices=V.KIND2_INVARIANTS, default="none",
+                    help="the invariants proved by Houdini in the program of Kind 2 on the"
+                         " transition system, once Houdini has ended: none (default), as"
+                         " assertions, or as one property, their conjunction")
     ap.add_argument("--users_mode", choices=V.USERS_MODES, default=None,
                     help="combined (default): the checks with the cutoff of the checks on free"
                          " values, if it is at most n_participants (proofs then hold for every"
@@ -180,7 +184,8 @@ def main() -> int:
                            solver=args.solver, cex=args.cex, strategy=args.strategy,
                            context=context, invgen=not args.no_invgen,
                            user_invariants=not args.no_user_invariants,
-                           users_mode=args.users_mode, cores=args.cores)
+                           users_mode=args.users_mode, cores=args.cores,
+                           kind2_invariants=args.kind2_invariants)
         used = cpu.python_seconds() + (kind2.slice_cpu(os.getpid()) or 0) - start_cpu
         print(f"{name} - {outcome.describe(c)} "
               f"{c.dim(f'(cpu {used:.1f}s)')}", flush=True)

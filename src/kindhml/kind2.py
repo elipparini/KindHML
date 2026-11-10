@@ -13,10 +13,11 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import uuid
 import tempfile
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from . import smt_trace
 from .colors import PLAIN, Palette
@@ -148,6 +149,8 @@ class Kind2Output:
     # Kind 2 stopped at its time limit before it had read the program ("Error opening input
     # file ...: Lib.TimeoutWall"): the front end needs more time than the run had
     front_end: bool = False
+    # stopped by the caller (`run`, `stop`) before its time limit
+    stopped: bool = False
 
 
 MEMORY_LIMIT_GB = 3     # for Kind 2 and its solvers together (per process as a fallback)
@@ -478,13 +481,16 @@ def note_front_end(lustre: str, timeout: Optional[float], out: "Kind2Output") ->
 
 def run(lustre: str, timeout: Optional[float], extra_args: Optional[List[str]] = None,
         kind2: Optional[str] = None, save_to: Optional[str] = None,
-        solver: str = "z3", cex: bool = False) -> Kind2Output:
+        solver: str = "z3", cex: bool = False,
+        stop: Optional[Callable[[], bool]] = None) -> Kind2Output:
     """Check all properties of a Lustre program. `timeout` is Kind 2's own timeout (s), or
     None for no limit; Kind 2 is killed, with its solvers, if it has not stopped 10 s later.
     `memory_killed` in the result tells whether the memory limit killed a process.
     With `cex`, Kind 2's JSON output is read, which contains the counterexamples. Without,
     the plain-text output is read, with counterexamples disabled: Kind 2 always builds them
-    in JSON mode, which can take longer than finding them (and cannot be interrupted)."""
+    in JSON mode, which can take longer than finding them (and cannot be interrupted).
+    With `stop`, a function called every POLL_SECONDS while Kind 2 runs: when it returns
+    true, Kind 2 is killed, and the result (`stopped`) has what it reported until then."""
     kind2 = kind2 or find_kind2()
     with tempfile.TemporaryDirectory(prefix="kindhml_") as tmp:
         path = os.path.join(tmp, "task.lus")
@@ -492,16 +498,19 @@ def run(lustre: str, timeout: Optional[float], extra_args: Optional[List[str]] =
             f.write(lustre)
         output = ["-json"] if cex else text_args(kind2)
         limit = ["--timeout", str(timeout)] if timeout is not None else []
-        raw, err, killed, oom_kills = run_command(
+        raw, err, killed, oom_kills, stopped = _run_command(
             [kind2] + output + default_args(kind2) + solver_args(solver) + limit
             + ["--output_dir", tmp]
             + smt_trace.kind2_args() + (extra_args or []) + [path],
-            timeout + 10 if timeout is not None else None, solver_env(solver))
+            timeout + 10 if timeout is not None else None, solver_env(solver), stop)
         smt_trace.record_kind2(tmp, lustre, solver)
     if save_to:
         with open(save_to, "w") as f:
             f.write(raw)
     out = parse_output(raw, err) if cex else parse_text(raw, err)
+    if stopped:
+        out.stopped = True
+        return out
     note_front_end(lustre, timeout, out)
     if killed:
         out.errors.append("Kind 2 did not stop in time and was killed")
@@ -513,6 +522,9 @@ def run(lustre: str, timeout: Optional[float], extra_args: Optional[List[str]] =
     return out
 
 
+POLL_SECONDS = 1.0          # how often a run with `stop` calls it (`run`)
+
+
 def run_command(cmd: List[str], timeout: Optional[float],
                 env: Optional[dict] = None) -> Tuple[str, str, bool, int]:
     """Run a solver command (Kind 2, or z3 for `direct.py`) in a systemd scope named after
@@ -521,6 +533,13 @@ def run_command(cmd: List[str], timeout: Optional[float],
     in the environment `env` (None: this process's). It is killed, with every process it
     started, after `timeout` seconds (None: no limit). Returns (stdout, stderr, whether it was
     killed at the timeout, processes killed by the memory limit)."""
+    return _run_command(cmd, timeout, env)[:4]
+
+
+def _run_command(cmd: List[str], timeout: Optional[float], env: Optional[dict] = None,
+                 stop: Optional[Callable[[], bool]] = None) -> Tuple[str, str, bool, int, bool]:
+    """`run_command`, also killed when `stop()` (called every POLL_SECONDS) returns true;
+    the last item tells whether it was."""
     scope = _memory_scope()
     if scope:
         _note_slice()
@@ -532,16 +551,28 @@ def run_command(cmd: List[str], timeout: Optional[float],
                             preexec_fn=None if scope else _limit_memory)
     watcher = _Watcher(proc.pid)
     watcher.start()
+    end = None if timeout is None else time.time() + timeout
+    stopped = False
     try:
-        raw, err = proc.communicate(timeout=timeout)
-        killed = False
-    except subprocess.TimeoutExpired:
-        _cleanup(proc, unit, watcher, since)
-        raw, err = proc.communicate()
-        killed = True
+        while True:
+            wait = timeout if stop is None else POLL_SECONDS
+            if end is not None:
+                wait = min(wait, max(0.0, end - time.time()))
+            try:
+                raw, err = proc.communicate(timeout=wait)
+                killed = False
+                break
+            except subprocess.TimeoutExpired:
+                # retrying `communicate` loses no output (Python documentation)
+                stopped = stop is not None and (end is None or time.time() < end) and stop()
+                if stopped or (end is not None and time.time() >= end):
+                    _cleanup(proc, unit, watcher, since)
+                    raw, err = proc.communicate()
+                    killed = not stopped
+                    break
     finally:
         _cleanup(proc, unit, watcher, since)
-    return raw, err, killed, watcher.oom_kills
+    return raw, err, killed, watcher.oom_kills, stopped
 
 
 def _json_objects(raw: str) -> List[dict]:

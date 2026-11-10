@@ -7,7 +7,8 @@ import os
 import time
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from typing import Callable, Dict, FrozenSet, Generator, List, Optional, Tuple, Union
+from typing import (Callable, Dict, FrozenSet, Generator, List, Optional, Sequence, Tuple,
+                    Union)
 
 from . import kind2
 from .colors import PLAIN, Palette
@@ -120,21 +121,68 @@ LEMMAS = os.environ.get("KINDHML_LEMMAS", "1") != "0"
 COMPLETION = os.environ.get("KINDHML_COMPLETION", "1") != "0"
 
 
+# the invariants proved by Houdini in the program of Kind 2 on the transition system
+# (`lustre_for`, `_rounds`): none, as assertions, or as one property (their conjunction)
+KIND2_INVARIANTS = ("none", "assert", "property")
+HOUDINI_PROPERTY = "_houdini_invariants"
+
+
 def lustre_for(program: S.Program, prop: S.Property, n_users: int, mode: str = DEFAULT_MODE,
-               expand=DEFAULT_EXPAND, lemmas: bool = LEMMAS, ghost_sums: bool = False) -> str:
+               expand=DEFAULT_EXPAND, lemmas: bool = LEMMAS, ghost_sums: bool = False,
+               assumed: Sequence[S.Property] = (), assume_as: str = "assert") -> str:
     """The Lustre program checking `prop`: the transition system (Init, Trans) and the
     property (∧_C constructed_C) → Φ(φ). With `lemmas`, also quantifier-free invariants of
     every system (balances are nonnegative), which Kind 2 proves first and then uses to
     strengthen the induction for the property (its invariant generator does not work on
-    quantified properties). With `ghost_sums`, sum(m) is a state variable."""
+    quantified properties). With `ghost_sums`, sum(m) is a state variable.
+
+    `assumed`: invariants proved by Houdini for the system with `n_users` users. With them,
+    the premise of the steps of Houdini (`Checks.step_conj_checks`): these invariants, the
+    built-in lemmas, the default fields of the contracts not constructed (`Checks.defaults`)
+    and the bounds on the sums (`Checks.sum_axioms`), encoded as in Houdini's checks. Each
+    holds in every reachable state (the sums are those of the maps there); without the
+    defaults, an unconstructed contract with any fields refutes the induction of the
+    invariants for every k. The premise is added (`assume_as`) as a Lustre assertion, which
+    Kind 2 assumes in every state, or as one property, which Kind 2 proves (by induction,
+    since Houdini proved its steps) and then uses. An assertion that holds in every reachable
+    state removes no path: the counterexamples are the same, and k-induction assumes the
+    premise at every step of its paths. The invariants are properties of the program of the
+    encoder, so that their sums are state variables too (with `ghost_sums`): these only record
+    the sums of the maps, so the reachable values of the other variables are the same."""
+    extra = tuple(r for r in assumed if r not in program.properties)
     if prop not in program.properties:
-        program = replace(program, properties=program.properties + (prop,))   # for its sums
-    enc = Encoder(System.make(program, n_users, ghost_sums))
+        extra += (prop,)                                    # for its sums
+    if extra:
+        program = replace(program, properties=program.properties + extra)
+    checks = Checks(program, n_users, mode, expand, ghost_sums) if assumed else None
+    enc = checks.enc if checks else Encoder(System.make(program, n_users, ghost_sums))
+    fenc = checks.fenc if checks else FormulaEncoder(enc, mode, tuple(expand))
     prog, main = enc.program()
     if lemmas:
         main.properties += enc.lemmas()
-    main.properties.append((prop.name, FormulaEncoder(enc, mode, tuple(expand)).prop(prop)))
+    if checks:
+        st, names = L.Var("s"), checks.axioms + [r.name for r in assumed]
+        premise = L.conj([checks.candidates[n](st) for n in names]
+                         + [checks.defaults(st), checks.sum_axioms(names, st)])
+        if assume_as == "assert":
+            main.asserts.append(premise)
+        else:
+            main.properties.append((HOUDINI_PROPERTY, premise))
+    main.properties.append((prop.name, fenc.prop(prop)))
     return prog.render()
+
+
+def proved_formulas(program: S.Program, user_invariants: bool,
+                    names: Sequence[str]) -> List[S.Property]:
+    """The invariants named `names` (proved by a Houdini of `program`, `_Invariants.make`):
+    the declared ones and the generated ones, rebuilt from their names (`invgen.named`), but
+    the generated ones implied by others (as `_Invariants.assumed`); not the built-in
+    lemmas, which hold in every system (`lustre_for` adds them as properties)."""
+    declared = {r.name: r for r in _with_candidates(program, user_invariants) if r.invariant}
+    generated, keys = templates_named(program, [n for n in names if n not in declared])
+    kept = set(minimize_invariants([keys[r.name] for r in generated]))
+    return ([declared[n] for n in names if n in declared]
+            + [r for r in generated if keys[r.name] in kept])
 
 
 @dataclass
@@ -155,6 +203,7 @@ class Outcome:
                                         # number of users from this one on
     users: Optional[int] = None      # a counterexample of the fuzzer: its number of users
                                      # (that of its side, unless guided by another side)
+    stopped: bool = False            # Kind 2 stopped by its caller (`kind2_search`)
 
     @property
     def status(self) -> str:
@@ -277,14 +326,17 @@ PROOF_LANE = frozenset({"invariants", "proof", "reach"})
 class _Lane:
     """The tasks of a side that one worker runs (`parallel.py`, DESIGN.md Sect. 6, "Several
     cores"), with its board: `pull()` gives the facts published by the other lanes of the
-    side since the last call, `publish(fact)` sends one, and `waiting()` tells whether facts
-    are waiting (a search window is then cut short). The facts: the counterexample to
-    induction of the proof lane (keys target_users, guide, inputs, cti, direct), and
-    {"searching": False} after a proof by Kind 2 with fewer users (climb)."""
+    side since the last call, `publish(fact)` sends one, `waiting()` tells whether facts
+    are waiting (a search window is then cut short), and `peek()` gives them without taking
+    them. The facts: the counterexample to induction of the proof lane (keys target_users,
+    guide, inputs, cti, direct), {"searching": False} after a proof by Kind 2 with fewer users
+    (climb), and {"proved": {key: (proved, users)}} when the Houdini `key` of the proof lane
+    has ended (sent by the coordinator, `parallel.Coordinator._relay`)."""
     tasks: FrozenSet[str]
     pull: Callable[[], List[dict]] = lambda: []
     publish: Callable[[dict], None] = lambda fact: None
     waiting: Callable[[], bool] = lambda: False
+    peek: Callable[[], List[dict]] = lambda: []
 
 
 def verify(program: S.Program, prop: S.Property, n_users: Users, timeout: Optional[float],
@@ -293,7 +345,8 @@ def verify(program: S.Program, prop: S.Property, n_users: Users, timeout: Option
            cex: bool = False, strategy: str = "portfolio",
            context: Optional[dict] = None, invgen: bool = True,
            user_invariants: bool = True, parameterized: bool = False,
-           users_mode: Optional[str] = None, cores: Optional[int] = None) -> Outcome:
+           users_mode: Optional[str] = None, cores: Optional[int] = None,
+           kind2_invariants: str = "none") -> Outcome:
     """Check one property within `timeout` seconds (None or 0: no limit, the search goes on until
     there is a verdict), for `n_users` users, or for every number of users if `n_users` is
     ANY. With `cex`, an invalid property comes with a counterexample (slower). With `cores`
@@ -312,7 +365,7 @@ def verify(program: S.Program, prop: S.Property, n_users: Users, timeout: Option
     try:
         return _verify(program, prop, n_users, timeout, mode, expand, lus_path, extra_args,
                        solver, cex, strategy, context, invgen, user_invariants, parameterized,
-                       users_mode, cores)
+                       users_mode, cores, kind2_invariants)
     except EncodingTimeout as e:
         return Outcome(prop, kind2.PropertyResult(prop.name, "unknown"), [e.message])
     finally:
@@ -321,7 +374,7 @@ def verify(program: S.Program, prop: S.Property, n_users: Users, timeout: Option
 
 def _verify(program, prop, n_users, timeout, mode, expand, lus_path, extra_args, solver, cex,
             strategy, context, invgen, user_invariants, parameterized, users_mode,
-            cores=None) -> Outcome:
+            cores=None, kind2_invariants="none") -> Outcome:
     """`verify`, without the time limit of the encoders."""
     if context is None:
         context = {}
@@ -346,7 +399,7 @@ def _verify(program, prop, n_users, timeout, mode, expand, lus_path, extra_args,
         s.prop = prop
         s.make_gen = lambda lane=None: _rounds(program, prop, s, cut, context, start, deadline,
                                                mode, expand, extra_args, solver, cex, invgen,
-                                               user_invariants, lane)
+                                               user_invariants, lane, kind2_invariants)
         s.gen = s.make_gen()
         # the lanes of the side, split off in this order: Kind 2, the proofs, the fuzzer; the
         # completion only on nonlinear contracts without ghost sums
@@ -1063,8 +1116,8 @@ def _users_list(ms: List[int]) -> str:
 def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cutoff],
             context: dict, start: float, deadline: Optional[float], mode: str, expand,
             extra_args: Optional[List[str]], solver: str, cex: bool, invgen: bool,
-            user_invariants: bool, lane: Optional[_Lane] = None
-            ) -> Generator[None, None, Outcome]:
+            user_invariants: bool, lane: Optional[_Lane] = None,
+            kind2_invariants: str = "none") -> Generator[None, None, Outcome]:
     """The check of a property with the users of `side`, in rounds: a generator that yields
     after each round and returns the outcome.
 
@@ -1084,7 +1137,10 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
          contracts, states of the fuzzer completed by one transaction found by the solver
          (`extend.py`), confirmed exactly;
       5. "kind2": `kind2_search`, with BMC and k-induction only after the memory limit
-         killed a solver.
+         killed a solver. With `kind2_invariants` "assert" or "property", once Houdini has
+         ended (in this process, or in the proof lane, which then stops the run of a lane of
+         Kind 2), its program has the invariants proved (`lustre_for`), if they hold with its
+         number of users; until then, Kind 2 does not get all the time left.
     An invariant proved inductive (task 1) is valid ("inductive"). Task 5 runs only if
     `side.kind2`; it gets all the time left only if `side.alone()`.
 
@@ -1270,6 +1326,8 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
     searching = side.search             # false after a proof by Kind 2 with users < goal
     k2_users = users                    # Kind 2: one more user after each such proof
     k2_lustre: Optional[str] = None     # its program, made at its first run
+    k2_with: Optional[tuple] = None     # the invariants of Houdini in it (`k2_invariants`)
+    k2_known: Optional[tuple] = None    # those sent by the proof lane ("proved" facts)
     k2_note = ""                        # the last run of Kind 2 after such a proof, if undecided
     target_users = users                # the users of the counterexample to induction
     guide: Optional[Dict[tuple, object]] = None     # its known values, for the fuzzer
@@ -1314,6 +1372,34 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 pending.remove(cand)
         return None
 
+    def k2_invariants() -> Optional[tuple]:
+        """The invariants of Houdini for the program of Kind 2 (`kind2_invariants`): (the
+        names proved, the users from which they hold), once Houdini has ended (in this
+        process, or in the proof lane) and if they hold with k2_users users: in parameterized
+        mode, for every number of users from `users` on; otherwise, for `users` only."""
+        if kind2_invariants == "none":
+            return None
+        known = (invs.proved, invs.users) if invs.proved is not None else k2_known
+        if known is None:
+            return None
+        return known if (k2_users >= known[1] if ghost else k2_users == known[1]) else None
+
+    def k2_program() -> str:
+        """The program of Kind 2, made again when its users or invariants change."""
+        nonlocal k2_lustre, k2_with
+        inv = k2_invariants()
+        if k2_lustre is None or inv != k2_with:
+            k2_with = inv
+            assumed = [] if inv is None else proved_formulas(program, user_invariants, inv[0])
+            k2_lustre = lustre_for(program, prop, k2_users, mode, expand, ghost_sums=ghost,
+                                   assumed=assumed, assume_as=kind2_invariants)
+        return k2_lustre
+
+    def k2_stop() -> bool:
+        """A lane of Kind 2, whose run has no invariants of Houdini: whether the proof lane
+        has sent them (the run then stops; the next one has them)."""
+        return any(invs.key in f.get("proved", {}) for f in lane.peek())
+
     def lane_done() -> bool:
         """Whether no task of the lane can decide any more."""
         houdini, proofs = invs.proved is not None, invs.proved is not None and not proof_open
@@ -1342,6 +1428,8 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                         direct_concrete[1] = direct_concrete[1] or fact["direct"]
                     if fact.get("searching") is False:
                         searching = False
+                    if invs.key in fact.get("proved", {}):
+                        k2_known = fact["proved"][invs.key]
                 if lane_done():
                     return scoped(last, users)
                 if task not in lane.tasks:
@@ -1394,8 +1482,11 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 # or not at all. With nonlinear arithmetic, Kind 2 rarely concludes, and the
                 # rounds go on; so do they if other sides have their rounds.
                 b = (1 if light else KIND2_SHARE) * budget
+                # nor while the invariants of Houdini for its program are to come
+                # (`kind2_invariants`); a lane of Kind 2 is stopped when they come instead
+                waits = kind2_invariants != "none" and invs.proved is None and k2_known is None
                 if left is not None:
-                    b = min(b, left) if nonlinear or not side.alone() else left
+                    b = min(b, left) if nonlinear or not side.alone() or waits else left
                 if lane is not None and lane.tasks == {"kind2"}:
                     b = left                # its own worker: one run, no restarts
             if task == "invariants":
@@ -1619,10 +1710,12 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                         return o
                     target, last = None, o              # it does not extend: go on
             else:
-                if k2_lustre is None:
-                    k2_lustre = lustre_for(program, prop, k2_users, mode, expand,
-                                           ghost_sums=ghost)
-                o = kind2_search(prop, k2_lustre, b, engines, solver, cex)
+                lus = k2_program()
+                stop = (k2_stop if lane is not None and kind2_invariants != "none"
+                        and k2_with is None else None)
+                o = kind2_search(prop, lus, b, engines, solver, cex, stop)
+                if o.stopped:
+                    continue                # the next run has the invariants of Houdini
                 kind2_failed = o.status not in ("valid", "invalid")
                 if o.status == "valid" and side.climb and k2_users < goal:
                     # a proof for k2_users users, not for goal (Kind 2's invariants name
@@ -1636,8 +1729,8 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                                    o.errors, o.solver, "kind2", last.cti,
                                    true_for=proved_for(k2_users))
                     k2_users += 1
-                    k2_lustre = lustre_for(program, prop, k2_users, mode, expand,
-                                           ghost_sums=ghost)
+                    k2_lustre = None
+                    k2_program()
                     continue
                 if o.status in ("valid", "invalid"):
                     o.method = kind2_method(o.result)
@@ -1848,11 +1941,12 @@ def prove_invariants(program: S.Program, n_users: Users, timeout: Optional[float
 
 def kind2_search(prop: S.Property, lustre: str, timeout: Optional[float],
                  extra_args: Optional[List[str]] = None, solver: str = "auto",
-                 cex: bool = False) -> Outcome:
+                 cex: bool = False, stop: Optional[Callable[[], bool]] = None) -> Outcome:
     """Kind 2 on the transition system. Solver "auto" runs Kind 2 with AUTO_ORDER[0] for at
     most half of the time and, if that gives no verdict, with AUTO_ORDER[1] for the rest
     (without a time limit, only AUTO_ORDER[0]). A run shorter than `_kind2_floor` is not
-    started (its solver gets the time instead, or none)."""
+    started (its solver gets the time instead, or none). With `stop` (`kind2.run`), the
+    search ends when it returns true, without a verdict (`Outcome.stopped`)."""
     solvers = list(AUTO_ORDER) if solver == "auto" else [solver]
     if timeout is None:
         solvers = solvers[:1]
@@ -1867,9 +1961,14 @@ def kind2_search(prop: S.Property, lustre: str, timeout: Optional[float],
             if left < floor:
                 break
             budget = max(left / 2 if i < len(solvers) - 1 else left, 1, floor)
-        out = kind2.run(lustre, budget, extra_args=extra_args, solver=s, cex=cex)
+        out = kind2.run(lustre, budget, extra_args=extra_args, solver=s, cex=cex, stop=stop)
         killed = killed or out.memory_killed
         result = next((p for p in out.properties if p.name == prop.name), None)
+        if out.stopped and (result is None or result.status not in ("valid", "invalid")):
+            outcome = Outcome(prop, kind2.PropertyResult(prop.name, "unknown"), out.errors, s,
+                              "kind2")
+            outcome.stopped = True
+            break
         if result is None and (out.timed_out or out.memory_killed):
             # Kind 2 stopped at a limit before reporting on the property (e.g. at its time
             # limit while parsing a large program): no verdict, not an error

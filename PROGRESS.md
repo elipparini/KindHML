@@ -1503,6 +1503,34 @@ DESIGN.md, "Solvers".
   Slowest rows unchanged: lending_int `Liquidation_defence` 2288 s (2295 s before),
   lending_int_v2 `Liquidation_attack_any` 1208 s (1104 s).
 
+## Done (2026-11-09/10, with the user): Houdini's invariants in the program of Kind 2
+
+- **Why**: Kind 2 on the transition system had only the built-in lemma, and its k-induction
+  fails on a property that holds only in the states satisfying the invariants that Houdini
+  has already proved.
+- **Change** (DESIGN.md, Sect. 6): option `--kind2_invariants none|assert|property`, default
+  `none`. With `assert`, once the Houdini of the side has ended, the program of Kind 2 asserts
+  the premise of Houdini's steps (the invariants proved, minimized; the lemmas; the default
+  fields of the contracts not constructed; the bounds on the sums); with `property`, the same
+  premise is one property that Kind 2 proves first. A lane of Kind 2 is told the end of the
+  Houdini of the proof lane, stops its run (`kind2.run(stop=...)`) and starts one with the
+  invariants.
+- **Tests**: tests/test_kind2_invariants.py (crafted tests/contracts/houdini/assert.sol:
+  k-induction proves the property with the premise and not without it; BMC finds a
+  counterexample of the same length; the property form; a run stopped when asked; the rounds
+  give Kind 2 the invariants). Suite on the server: 1985 passed, 249 skipped, 0 failed.
+- **Full run with `--from_scratch --kind2_invariants assert`** (runs/server/ka1/full), against
+  the full run of step 1 (runs/server/hr1): all 477 tasks decided, none against the ground
+  truth, no verdict changes; 20856 s against 20731 s (ratio 1.006, median ratio per row
+  1.003). On the 312 rows whose Houdini of the cutoff side has the same result in both runs:
+  19219 s against 19218 s. The difference comes from 8 rows whose generated candidates differ
+  (the random filter of 2 s, `INVGEN_SECONDS`, passes some candidates more or fewer, which
+  Houdini then drops: +115 s; lending_real_v2 `Exchange_rate` 74.6 -> 132.3 s, amm_real
+  `Slippage` 31.6 -> 10.5 s) and from refutations found by another technique (7 rows, under
+  55 s). Kind 2 decides few rows of this benchmark (10 in the run of step 1, 8 here, all
+  invalid; the valid rows are proved by Houdini and the checks on free states), so the option
+  gains no time here; it stays off by default.
+
 ## Done (2026-11-06): mutations of the integer AMM families; the cost of the completion
 
 - **Mutations** (d2f4f2c): amm_int_v2-v5 and amm_simple_int_v2-v4, adapted from amm-real

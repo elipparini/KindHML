@@ -330,6 +330,10 @@ def main():
                     help="each task from scratch, without the invariants or other results of"
                          " the tasks before it in its file (default: they are shared); for"
                          " the times of the experiments")
+    ap.add_argument("--kind2_invariants", choices=V.KIND2_INVARIANTS, default="none",
+                    help="the invariants proved by Houdini in the program of Kind 2 on the"
+                         " transition system, once Houdini has ended: none (default), as"
+                         " assertions, or as one property, their conjunction")
     ap.add_argument("--color", choices=("auto", "always", "never"), default="auto",
                     help="colors on the screen (default: auto, on a terminal unless"
                          " $NO_COLOR is set); the log is never colored")
@@ -442,7 +446,8 @@ def main():
                                    strategy=args.strategy, context=context,
                                    invgen=not args.no_invgen,
                                    user_invariants=not args.no_user_invariants,
-                                   users_mode=args.users_mode, cores=args.cores)
+                                   users_mode=args.users_mode, cores=args.cores,
+                                   kind2_invariants=args.kind2_invariants)
                     found = (out.groundtruth_check(), out.describe(), out.describe(C),
                              out.status, out.method, out.scope,
                              out.result.k if out.status == "invalid" else None)

@@ -75,6 +75,10 @@ Options:
   progress.
 - `--from_scratch`: check each property from scratch, without the invariants or other results
   of the properties before it (for measuring the time of each property alone).
+- `--kind2_invariants none|assert|property`: once Houdini has proved the invariants, give
+  them to Kind 2 on the transition system, as Lustre assertions (sound, since they hold in
+  every reachable state) or as one property that Kind 2 proves first; `none` (default): only
+  the built-in lemma. See `DESIGN.md`.
 - `--users_mode combined|exact|parameterized`: the numbers of users of the checks (`DESIGN.md`,
   Sect. 7). `parameterized` runs each check with its own cutoff (a number of users at most
   `n_participants`), and reports for which numbers of users each verdict holds (a proof by

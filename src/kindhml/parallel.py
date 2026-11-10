@@ -117,6 +117,10 @@ class _Board:
         self._drain()
         return bool(self.facts)
 
+    def peek(self) -> List[dict]:
+        self._drain()
+        return list(self.facts)
+
 
 @dataclass
 class _Job:
@@ -316,6 +320,7 @@ class Coordinator:
         side = job.sides[0]
         board = _Board(conn)
         lane = self.make_lane(job.tasks, pull=board.pull, waiting=board.waiting,
+                              peek=board.peek,
                               publish=lambda fact: conn.send(("fact", id(side), job.lane,
                                                               fact)))
         s = copy.copy(side)
@@ -452,13 +457,19 @@ class Coordinator:
     def _relay(self, sender: _Worker, side: int, fact: dict) -> None:
         """A fact of a lane to the other lanes of its side; a target of the witness side to
         every worker that searches (and to the workers forked later, through `context`). The
-        progress of a Houdini (`verify._houdini_pass`) only goes to the context of the check,
+        progress of a Houdini (`verify._houdini_pass`) goes to the context of the check,
         where it outlives its worker (for the workers forked later, and the next properties
-        of the file): sent to the live workers, its messages (some KB each) would fill the
-        pipe of a worker in a long run of Kind 2, which reads none, and block the coordinator."""
+        of the file), not to the live workers: its messages (some KB each, at every pass that
+        drops candidates) would fill the pipe of a worker in a long run of Kind 2, which reads
+        none, and block the coordinator. Only its end goes to the other lanes of the side, as
+        one fact {"proved": {key: (proved, users)}} (the program of Kind 2 may assume them,
+        `verify._rounds`)."""
         if "houdini" in fact:
             self.resume(self.context, fact["houdini"])
-            return
+            done = {k: (p[2], p[3]) for k, p in fact["houdini"].items() if p[2] is not None}
+            if not done:
+                return
+            fact = {"proved": done}
         if fact.get("witness"):
             self.context.setdefault(("witness targets", self.prop.name), []).append(fact)
             to = [w for w in self.workers if w is not sender and w.alive

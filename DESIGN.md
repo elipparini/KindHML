@@ -312,6 +312,34 @@ Minimizing before Houdini would lose candidates: `res0 > 0 -> sc0 > 0` is implie
 `(res0 > 0) == (sc0 > 0)`, which survives the fuzzer but is false (all the reserves can be
 borrowed).
 
+**Houdini's invariants in the program of Kind 2** (2026-11-09; `--kind2_invariants
+none|assert|property`, default `none`; `lustre_for(assumed=...)`). Kind 2 on the transition
+system otherwise gets only `_lemma_balances_nonnegative`, and its k-induction fails on a
+property that holds only in the states satisfying the invariants (`total != -1` with
+`total == sum(d)` and nonnegative entries: from `total = -1 - k`, k deposits of 1 reach -1, for
+every k). With `assert`, once the Houdini of the side has ended, the program of Kind 2 asserts
+the premise of Houdini's steps: the invariants proved (minimized as above), the lemmas, the
+default fields of the contracts not constructed (`Checks.defaults`; without them, an
+unconstructed contract with any fields refutes the induction of the invariants for every k)
+and the bounds on the sums (`Checks.sum_axioms`). Each conjunct holds in every reachable state
+of the system with the users of Kind 2 (in parameterized mode, the invariants hold from the
+cutoff of Houdini on; otherwise for its own users only, and they are not used with others; the
+ghost sums are the sums of the maps there), so the assertion removes no path: BMC finds the
+same counterexamples, and k-induction assumes the premise at every step. The invariants are
+properties of the program of the encoder, so that their sums are state variables too; these
+only record the sums of the maps. The proofs on free states already trust Houdini in the same
+way. With `property`, the premise is one property instead, which Kind 2 proves (by induction,
+since Houdini proved its steps; 0.3 s on the crafted contract) and then uses; a mistake
+upstream then only costs time. The test must assume what Houdini proves, not a subset: on
+the crafted contract, `total >= 0` is not inductive relative to `sum(d) == total` and
+`forall a. d[a] >= 0` alone, which say nothing about `d[null]` (address quantifiers exclude
+null); Houdini also proves generated candidates on it. A lane of Kind 2 runs once with all
+the time left: the coordinator sends it the end of the Houdini of the proof lane (one small
+fact, `{"proved": ...}`), and the lane stops its run (`kind2.run(stop=...)`) and starts one
+with the invariants. In one process, Kind 2 does not get all the time left while the
+invariants are to come. Tests: `tests/test_kind2_invariants.py`,
+`tests/contracts/houdini/assert.sol`.
+
 **Invariant generation** (`invgen.py`). Houdini only selects among candidates, so the tool
 generates them from templates over the fields of the contracts: signs (`f >= 0`, `f > 0`,
 `∀u. m[u] >= 0`), bounds by the constants of the contracts, positivity relations
@@ -653,7 +681,8 @@ product of two variables, a division by a variable) the rounds go on.
    of fuzzer states" above), with 1 budget.
 5. Kind 2 on the transition system (as before; with BMC and k-induction only, after the
    memory limit of a run killed a solver: the invariant generators and IC3 run in parallel
-   and each has its own solver, which exceeds the memory on nonlinear problems).
+   and each has its own solver, which exceeds the memory on nonlinear problems);
+   with `--kind2_invariants`, with the invariants of Houdini once it has ended, see above).
 
 Verdicts say how they were found: `inductive` (an invariant proved by Houdini),
 `invariants` (task 2), `reach` (task 3), `fuzz` (task 4), `extend` (task 4b, a state of the
