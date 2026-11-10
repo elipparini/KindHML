@@ -1470,6 +1470,38 @@ DESIGN.md, "Solvers".
 - **Pending candidates** (with the user): their checks again get at most half of the fuzz
   window (`PENDING_SHARE`), the search the rest; test `test_the_checks_again_leave_time_to_the_search`
   (crafted tests/contracts/fuzz/pending.sol; it fails with the whole window).
+- **Full run** (06bc4dd; 8 cores, one task at a time, 3600 s; runs/server/pend1/full): all 477
+  tasks decided (278 valid, 199 invalid), none against the ground truth; the 473 rows of the
+  run of 2026-11-08 have the same verdicts, wall time 6640 s against 6511 s (median ratio
+  1.003). Liquidation_attack_any of lending_int_v2 is refuted in 1104 s.
+
+## Done (2026-11-09, with the user): Houdini as a task of the checks, no invariant phase
+
+- **Why**: each file started with an invariant phase (Houdini, limit 3 x timeout) before its
+  first property: sequential (CPU time 0.57-0.90 of its wall time with 8 cores), and a
+  property that the fuzzer refutes at once waited for it (lending_int_v3 `Borrow_safe`: 0.9 s
+  after a phase of 501 s). The times of the paper left the phase out (5341 s of phases against
+  6511 s of tasks in the run of 2026-11-08).
+- **Change** (DESIGN.md, Sect. 6): Houdini is only the task `invariants` of the rounds, beside
+  the fuzzer and Kind 2. Its progress is published by the workers after each pass that goes
+  further and kept by the coordinator, also when the worker is stopped at another verdict, and
+  the next properties of the file go on from it (the generated candidates rebuilt from their
+  names, `invgen.named`). Options: `--invariant_phase SECONDS` (the old phase, for
+  comparisons; replaces `--invariants_timeout`), `--from_scratch` (each task from an empty
+  context; for the times of the experiments only, default off).
+- **Tests**: tests/test_houdini_rounds.py (crafted tests/contracts/houdini/two.sol: a refutation
+  by the fuzzer with a Houdini that never ends, in one process and with two cores; the progress
+  of a stopped worker serves the next property; the options of the command line). Suite on the
+  server: 1975 passed, 250 skipped (timing skips of tests/test_formula.py), 0 failed.
+- **Full run with `--from_scratch`** (8 cores, one task at a time, 3600 s; paused once for the
+  tests, the stopped row run again; runs/server/hr1/full and full_r1): all 477 tasks decided
+  (278 valid, 199 invalid), none against the ground truth, no verdict changes. Against the run
+  of 2026-11-08 with the phase of its file added to each row (the time a property waited
+  before): 64086 s against 18901 s (median ratio per row 0.31), 382 rows more than 2x faster,
+  none slower by more than 0.2 s (22 rows under 4 s slower by 0.0-0.2 s). Without the phase,
+  6511 s against 18901 s: each task now proves its invariants itself (`--from_scratch`).
+  Slowest rows unchanged: lending_int `Liquidation_defence` 2288 s (2295 s before),
+  lending_int_v2 `Liquidation_attack_any` 1208 s (1104 s).
 
 ## Done (2026-11-06): mutations of the integer AMM families; the cost of the completion
 
@@ -1593,6 +1625,20 @@ DESIGN.md, "Solvers".
   `Health_non_interference` 417 to 175 s. Open: lending_int `Liquidation_defence`,
   lending_int_v2 `Liquidation_defence` (true: a case split), lending_real and _v3,
   lending_simple_int_v2 and _v4 `Liquidation_attack_any`.
+
+## Noted (2026-11-09, with the user): (a'), witnesses for weakened fuzz candidates
+
+Not implemented; kept as an option, independently of the results of (b) (`PENDING_SHARE`).
+When the bounded evaluation of a property by the fuzzer is `weakened` (its full evaluation
+takes more than 2 s: so far only the 16 `Liquidation_attack_any` rows, whose candidates are
+then only states where the premise holds), a candidate would be dropped without its exact check
+only if the full formula evaluates to true at the candidate state with concrete values for its
+existential variables (methods and arguments sampled as in `chains.Search`), executed by the
+reference interpreter; only with finitely many values of its universal variables, and within a
+time cap. A witness proves that the state is no counterexample, so no counterexample is lost;
+without one, the candidate goes to its exact check as now. Caveat: no held-out row can test it
+(only one property shape in the benchmark is weakened, and the order of `chains.Search` was
+designed on these rows); a crafted contract would only show that the code works.
 
 ## Noted (2026-11-02, with the user): Kind 2 kept; a split for later
 

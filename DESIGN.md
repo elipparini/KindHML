@@ -278,15 +278,32 @@ constructed). The largest inductive subset C is found by Houdini (Flanagan, Lein
 * the candidates refuted in a pass are dropped together, and the steps are checked again;
   generated candidates still undecided after 16 s are dropped too (declared ones wait).
 
-Houdini runs once per file, before its properties, as a phase with its own time limit
-(`prove_invariants`; in `run_all.py` and the CLI, `--invariants_timeout`, by default 3 times
-the time limit of a property; its time is printed); if it does not finish, the properties go on with
-it in their rounds. A run killed by the memory limit says nothing about the candidates: the
-pass stops and a later one tries again (under memory pressure, all the AMM candidates were
-once dropped as undecided). Within the rounds of
-each property, Houdini shared the time with the other tasks and restarted from small budgets:
-on the lending protocol it did not finish within 11 properties of 60 s, while alone it takes
-about 110 s.
+Houdini is one of the tasks of the checks (the task `invariants` of `_rounds`, in the lane
+of the proofs), with the fuzzer and Kind 2 (2026-11-09): each side runs the Houdini of its
+number of users, the sides in parallel with several cores. Until 2026-11-09 it ran once per
+file, before its properties, as a phase with its own time limit (`prove_invariants`, now only
+with `--invariant_phase SECONDS` in `run_all.py` and the CLI): the phase was sequential (CPU
+time 0.57-0.90 of its wall time per file in the full run of 2026-11-08, with 8 cores), and a
+property that the fuzzer refutes at once waited for it (lending_int_v3 `Borrow_safe`: 0.9 s
+after a phase of 501 s). The phase had come when the time limit of a property was 60 s: within
+the rounds of each property, Houdini did not finish on the lending protocol within 11
+properties of 60 s, while alone it took about 110 s.
+
+The properties of a file share their Houdinis (`context`): a worker publishes the progress of
+its Houdini after each pass that goes further (`_houdini_pass`: dropped candidates, procedures
+done, the end), and the coordinator keeps it in the context of the check (`resume_houdini`),
+also when the worker is stopped at the verdict of another one; the workers forked later and
+the checks of the next properties build the same Houdini from it (`_entry`: the generated
+candidates by their names, `invgen.named`, since the random states of the filter may differ
+between processes) and go on from it. The progress is not sent to the live workers: its
+messages (some KB) would fill the pipe of a worker in a long run of Kind 2, which reads none,
+and block the coordinator; so the side with the cutoff and the witness side, which run the same
+Houdini, run it each in its own worker. With `--from_scratch` (for the times of the
+experiments), each property starts from an empty context.
+
+A run killed by the memory limit says nothing about the candidates: the pass stops and a later
+one tries again (under memory pressure, all the AMM candidates were once dropped as
+undecided).
 
 The properties assume the proved invariants minus the generated ones implied by other proved
 ones (`invgen.minimize`, syntactic: `f >= 0` by `f > 0`, an implication by the equivalence,

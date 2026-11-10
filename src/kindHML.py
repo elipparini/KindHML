@@ -51,9 +51,13 @@ def main() -> int:
                     help="do not load the lemmas file of the benchmark family")
     ap.add_argument("--print_invariants", action="store_true",
                     help="print the invariants proved (declared and generated)")
-    ap.add_argument("--invariants_timeout", type=float, default=None,
-                    help="time limit of the invariant phase, before the properties (default: 3 x"
-                         " timeout; 0: no limit)")
+    ap.add_argument("--invariant_phase", type=float, default=0, metavar="SECONDS",
+                    help="prove the invariants (Houdini) in a phase before the properties, with"
+                         " this time limit (default 0: no phase, Houdini is one of the tasks of"
+                         " the checks of the properties)")
+    ap.add_argument("--from_scratch", action="store_true",
+                    help="check each property from scratch, without the invariants or other"
+                         " results of the properties before it (default: they are shared)")
     ap.add_argument("--users_mode", choices=V.USERS_MODES, default=None,
                     help="combined (default): the checks with the cutoff of the checks on free"
                          " values, if it is at most n_participants (proofs then hold for every"
@@ -130,14 +134,15 @@ def main() -> int:
     cpu.pin(args.cores)
     kind2.set_root()                    # the slice of this process's solver runs
     os.makedirs(args.out_lus, exist_ok=True)
-    context: dict = {}                  # invariants are proved once for all the properties
     smt_trace.configure(args.smt_trace or None, args.smt_trace_logics or None)
-    smt_trace.start_task(args.contract, "invariants")
-    if args.strategy == "portfolio" and not args.only_lus:
+
+    def phase(context: dict) -> None:
+        """The invariant phase (--invariant_phase), if any."""
+        if args.invariant_phase <= 0 or args.strategy != "portfolio" or args.only_lus:
+            return
+        smt_trace.start_task(args.contract, "invariants")
         start = time.time()
-        limit = (args.invariants_timeout if args.invariants_timeout is not None
-                 else 3 * args.timeout)
-        entries = V.prove_invariants(program, args.n_of_participants, limit or None,
+        entries = V.prove_invariants(program, args.n_of_participants, args.invariant_phase,
                                      context, mode=args.mode, expand=expand,
                                      invgen=not args.no_invgen,
                                      user_invariants=not args.no_user_invariants,
@@ -146,8 +151,17 @@ def main() -> int:
         for invs in entries:
             head = f"({V.invariant_label(invs)}) " if len(entries) > 1 else ""
             print(f"{name} - {head}{V.invariant_summary(invs, c)} {elapsed}", flush=True)
+
+    # the properties share the invariants (Houdini) and the other results in `context`,
+    # unless --from_scratch
+    context: dict = {}
+    if not args.from_scratch:
+        phase(context)
     code = 0
     for prop in properties:
+        if args.from_scratch:
+            context = {}
+            phase(context)
         smt_trace.start_task(args.contract, prop.name)
         tag = f"{name}_{prop.name}_{args.n_of_participants}_{timeout}"
         lus_path = os.path.join(args.out_lus, tag + ".lus")

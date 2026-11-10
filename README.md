@@ -69,8 +69,12 @@ Options:
 - `--color auto|always|never`: colors in the messages (valid in green, invalid in red,
   unknown and timeout in yellow, errors in magenta). `auto` (default) uses colors only on a
   terminal, and not when `NO_COLOR` is set. The files in `out_results` never contain colors.
-- `--invariants_timeout`: time limit of the invariant phase, which runs once before the
-  properties (default: 3 times `timeout`).
+- `--invariant_phase SECONDS`: prove the invariants (Houdini) in a phase before the
+  properties, with this time limit. By default (0) there is no phase: Houdini is one of the
+  tasks of each check, with the fuzzer and Kind 2, and the properties of a file share its
+  progress.
+- `--from_scratch`: check each property from scratch, without the invariants or other results
+  of the properties before it (for measuring the time of each property alone).
 - `--users_mode combined|exact|parameterized`: the numbers of users of the checks (`DESIGN.md`,
   Sect. 7). `parameterized` runs each check with its own cutoff (a number of users at most
   `n_participants`), and reports for which numbers of users each verdict holds (a proof by

@@ -31,7 +31,7 @@ from . import extend
 from .fuzz import Fuzzer, has_witness, locations, weakened as fuzz_weakened
 from .invariants import Checks, describe_state, final_values, python_constant, state_values
 from .invgen import (candidates as invariant_templates, generate as generate_invariants,
-                     minimize as minimize_invariants)
+                     minimize as minimize_invariants, named as templates_named)
 from .model import System
 from .reference import Revert
 from .typecheck import check
@@ -203,6 +203,7 @@ KIND2_LARGE = 4_000_000             # characters: a large program of Kind 2 (`_r
 KIND2_SHARE = 4                     # without a time limit, Kind 2 gets 4 budgets per round
 INVGEN_SECONDS = 2.0                # random testing that filters the generated invariants
 STUCK_AFTER = 16.0                  # Houdini drops generated candidates undecided after this
+STORED = "houdini progress"         # context[(STORED, key)]: a Houdini of another process
 LIGHT_ENGINES = ["--enable", "BMC", "--enable", "IND"]
 FREE_SOLVERS = ("z3", "cvc5")       # z3 first: nlsat for nonlinear real queries
 # the checks on free values of a property with an existential over integers: cvc5 with MBQI
@@ -380,7 +381,7 @@ def _verify(program, prop, n_users, timeout, mode, expand, lus_path, extra_args,
         if (c is None or sh is not None) and users_mode == "combined":
             wit = _Side(cut.steps or 1, True, None, kind2=False, search=False, prop=prop)
             wit.gen = (_chain_rounds(program, prop, sh, context, mode, expand, invgen,
-                                     user_invariants, start, deadline) if sh is not None
+                                     user_invariants, start, deadline, wit) if sh is not None
                        else _witness_rounds(program, prop, context, mode, expand, invgen,
                                             user_invariants, start, deadline, wit))
         cc = c if users_mode == "combined" else None
@@ -505,11 +506,12 @@ def _witness_rounds(program: S.Program, prop: S.Property, context: dict, mode: s
         return unknown
     invs = _entry(context, program, cut.steps, mode, expand, invgen, user_invariants, True)
     budget = FIRST_BUDGET
-    while invs.proved is None:          # Houdini (usually done by `prove_invariants`)
+    publish = side.publish if side is not None else None
+    while invs.proved is None:          # Houdini (also run by the side with the cutoff)
         left = None if deadline is None else deadline - time.time()
         if left is not None and left <= 1:
             return unknown
-        invs.attempt(budget if left is None else min(budget, left))
+        _houdini_pass(invs, budget if left is None else min(budget, left), publish)
         budget *= 2
         yield
     if numeric:
@@ -647,7 +649,8 @@ def _witness_rounds(program: S.Program, prop: S.Property, context: dict, mode: s
 
 def _chain_rounds(program: S.Program, prop: S.Property, sh: chains.Shape, context: dict,
                   mode: str, expand, invgen: bool, user_invariants: bool, start: float,
-                  deadline: Optional[float]) -> Generator[None, None, Outcome]:
+                  deadline: Optional[float], side: Optional[_Side] = None
+                  ) -> Generator[None, None, Outcome]:
     """Every number of users, a chain of existentials over methods (`chains.py`; DESIGN.md,
     Sect. 7.9): instances in the order of `chains.Search`, each checked on a free state with the
     invariants of Houdini (the strongest premise set; z3 directly, else Kind 2), with the
@@ -664,11 +667,12 @@ def _chain_rounds(program: S.Program, prop: S.Property, sh: chains.Shape, contex
     scanner = Scanner(System.make(program, 1))
     invs = _entry(context, program, cut.steps, mode, expand, invgen, user_invariants, True)
     budget = FIRST_BUDGET
-    while invs.proved is None:          # Houdini (usually done by `prove_invariants`)
+    publish = side.publish if side is not None else None
+    while invs.proved is None:          # Houdini (also run by the side with the cutoff)
         left = None if deadline is None else deadline - time.time()
         if left is not None and left <= 1:
             return unknown
-        invs.attempt(budget if left is None else min(budget, left))
+        _houdini_pass(invs, budget if left is None else min(budget, left), publish)
         budget *= 2
         yield
     search = chains.Search(program, prop, sh)
@@ -1395,7 +1399,7 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 if lane is not None and lane.tasks == {"kind2"}:
                     b = left                # its own worker: one run, no restarts
             if task == "invariants":
-                invs.attempt(b)
+                _houdini_pass(invs, b, lane.publish if lane is not None else side.publish)
                 if invs.proved is not None and prop.invariant and prop.name in invs.proved:
                     return scoped(_valid(prop, "inductive", time.time() - start), invs.users)
             elif task == "proof":
@@ -1715,12 +1719,32 @@ def _n(users: int) -> str:
 
 def _entry(context: dict, program: S.Program, n_users: int, mode: str, expand,
            invgen: bool, user_invariants: bool, ghost_sums: bool = False) -> "_Invariants":
-    """The invariants of `program` in `context` (created on first use)."""
+    """The invariants of `program` in `context` (created on first use; from the progress of
+    the same Houdini in another process, if `resume_houdini` stored one)."""
     key = (id(program), n_users, mode, tuple(expand), invgen, user_invariants, ghost_sums)
     if key not in context:
-        context[key] = _Invariants.make(program, n_users, mode, expand, invgen,
-                                        user_invariants, ghost_sums)
+        stored = context.pop((STORED, key), None)
+        invs = _Invariants.make(program, n_users, mode, expand, invgen, user_invariants,
+                                ghost_sums, names=None if stored is None else stored[6])
+        if stored is not None:
+            invs.resume(stored)
+        invs.key = key
+        context[key] = invs
     return context[key]
+
+
+def _houdini_pass(invs: "_Invariants", budget: float,
+                  publish: Optional[Callable[[dict], None]] = None) -> None:
+    """A pass of Houdini (`_Invariants.attempt`). In a worker of `parallel.py` (`publish`), its
+    progress, if the pass went further, goes to the coordinator: it outlives the worker (stopped
+    at the verdict of another one), for the workers forked later and the next properties of the
+    file (`resume_houdini`)."""
+    before = _rank(invs.progress())
+    invs.attempt(budget)
+    if publish is not None and invs.key is not None:
+        p = invs.progress()
+        if _rank(p) > before:
+            publish({"houdini": {invs.key: p}})
 
 
 def effective_users(context: dict, program: S.Program, n_users: int, mode: str, expand,
@@ -2097,6 +2121,7 @@ class _Invariants:
         self.keys: Dict[str, tuple] = {}        # their template keys (invgen.minimize)
         self.fuzzer = Fuzzer(checks.enc.system)
         self.cutoff: Optional[Cutoff] = None       # parameterized mode (`effective_users`)
+        self.key: Optional[tuple] = None            # its key in the context (`_entry`)
         self.parameterized = checks.enc.system.ghost_sums
         size = checks.enc.system.n_users
         self._checks: Dict[int, Checks] = {size: checks}   # the checks for other numbers
@@ -2114,14 +2139,24 @@ class _Invariants:
         self._done: set = set()
 
     def progress(self) -> tuple:
-        """The state of Houdini (`attempt`), without its programs: picklable."""
-        return self.candidates, self.dropped, self.proved, self.users, self._for, self._done
+        """The state of Houdini (`attempt`), without its programs: picklable. Its last item,
+        the names of the generated candidates, lets another process build the same entry
+        (`_entry`)."""
+        return (self.candidates, self.dropped, self.proved, self.users, self._for, self._done,
+                sorted(self.generated))
+
+    def same_candidates(self, progress: tuple) -> bool:
+        """Whether `progress` is of a Houdini with the same candidates as this one."""
+        return set(progress[6]) == self.generated
 
     def resume(self, progress: tuple):
         """Houdini from the `progress` of a copy, which went further: its step programs are
         made again, if they are for other candidates."""
-        self.candidates, self.dropped, self.proved, self.users, names, self._done = progress
-        if names != self._for:
+        self.candidates, self.dropped, self.proved, self.users, names, self._done, _ = progress
+        if self.proved is not None:
+            # finished: no step programs (their encoding takes seconds on the lending files)
+            self._for, self._programs = None, []
+        elif names != self._for:
             self._for = names
             self._programs = self._steps(names) if names is not None else []
 
@@ -2158,12 +2193,18 @@ class _Invariants:
 
     @staticmethod
     def make(program: S.Program, n_users: int, mode: str, expand, invgen: bool = True,
-             user_invariants: bool = True, ghost_sums: bool = False) -> "_Invariants":
+             user_invariants: bool = True, ghost_sums: bool = False,
+             names: Optional[List[str]] = None) -> "_Invariants":
         """The candidates: the invariants of the file (if `user_invariants`) and, with
-        `invgen`, the generated ones that hold in the reachable states of the fuzzer."""
+        `invgen`, the generated ones that hold in the reachable states of the fuzzer; or,
+        given their `names` (the progress of the same Houdini in another process), those
+        generated ones, without the fuzzer, whose random states may differ from run to run."""
         generated: List[S.Property] = []
         keys: Dict[str, tuple] = {}
-        if invgen:
+        if names is not None:
+            if invgen:
+                generated, keys = templates_named(program, names)
+        elif invgen:
             generated, _, keys = generate_invariants(
                 program, Fuzzer(System.make(program, n_users)), INVGEN_SECONDS)
         extended = S.Program(program.contracts,
@@ -2264,17 +2305,35 @@ class _Invariants:
 
 
 def houdini_progress(context: dict) -> Dict[tuple, tuple]:
-    """The progress of the Houdinis of `context`, by key (`_Invariants.progress`): for a check
-    in another process (tests/run_all.py)."""
-    return {k: v.progress() for k, v in context.items() if isinstance(v, _Invariants)}
+    """The progress of the Houdinis of `context`, by key (`_Invariants.progress`), also of
+    those only stored (`resume_houdini`): for a check in another process (tests/run_all.py,
+    the workers of `parallel.py`)."""
+    out = {k[1]: v for k, v in context.items() if isinstance(k, tuple) and k[:1] == (STORED,)}
+    out.update({k: v.progress() for k, v in context.items() if isinstance(v, _Invariants)})
+    return out
+
+
+def _rank(progress: tuple) -> tuple:
+    """How far a Houdini went (`_Invariants.progress`): finished, then the candidates dropped
+    (Houdini only drops candidates), then the procedures done for the current ones."""
+    return progress[2] is not None, len(progress[1] or ()), len(progress[5] or ())
 
 
 def resume_houdini(context: dict, progress: Dict[tuple, tuple]):
-    """The Houdinis of `context` go on from the `progress` of a copy of `context`
-    (`houdini_progress`); those that the copy created are left out."""
+    """The Houdinis of `context` go on from the `progress` of other processes
+    (`houdini_progress`), where it went further: an entry of `context` with the same candidates
+    takes it over; for a key without an entry, it is stored, and `_entry` builds the entry from
+    it. Without a separate invariant phase, the entries are made in the workers of the checks,
+    and the next properties of the file go on from them."""
     for k, p in progress.items():
-        if isinstance(context.get(k), _Invariants):
-            context[k].resume(p)
+        invs = context.get(k)
+        if isinstance(invs, _Invariants):
+            if invs.same_candidates(p) and _rank(p) > _rank(invs.progress()):
+                invs.resume(p)
+        else:
+            old = context.get((STORED, k))
+            if old is None or _rank(p) > _rank(old):
+                context[(STORED, k)] = p
 
 
 def invariant_summary(invs: "_Invariants", c: Palette = PLAIN) -> str:
@@ -2316,6 +2375,21 @@ def invariant_report(context: dict) -> List[str]:
                 lines.append(f"{head}{kind} invariant {n}: "
                              f"{pretty.expr(invs.checks.program.prop(n).formula)}")
         lines.append(f"{head}candidates dropped by Houdini: {len(invs.dropped)}")
+    # the Houdinis of the workers of the checks, kept as their progress (`resume_houdini`)
+    for k, p in context.items():
+        if not (isinstance(k, tuple) and k[:1] == (STORED,)):
+            continue
+        key = k[1]
+        head = f"({'parameterized' if key[6] else 'with ' + _n(key[1])}) "
+        candidates, dropped, proved, generated = p[0], p[1], p[2], set(p[6])
+        if proved is None:
+            lines.append(f"{head}Houdini: not finished, {len(candidates)} candidates left,"
+                         f" {len(dropped)} dropped")
+        else:
+            gen = sum(1 for n in candidates if n in generated)
+            declared = len(candidates) - gen
+            lines.append(f"{head}Houdini: {len(candidates)} invariants proved ({declared}"
+                         f" declared, {gen} generated), {len(dropped)} dropped")
     return lines
 
 

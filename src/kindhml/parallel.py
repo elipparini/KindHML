@@ -451,7 +451,14 @@ class Coordinator:
 
     def _relay(self, sender: _Worker, side: int, fact: dict) -> None:
         """A fact of a lane to the other lanes of its side; a target of the witness side to
-        every worker that searches (and to the workers forked later, through `context`)."""
+        every worker that searches (and to the workers forked later, through `context`). The
+        progress of a Houdini (`verify._houdini_pass`) only goes to the context of the check,
+        where it outlives its worker (for the workers forked later, and the next properties
+        of the file): sent to the live workers, its messages (some KB each) would fill the
+        pipe of a worker in a long run of Kind 2, which reads none, and block the coordinator."""
+        if "houdini" in fact:
+            self.resume(self.context, fact["houdini"])
+            return
         if fact.get("witness"):
             self.context.setdefault(("witness targets", self.prop.name), []).append(fact)
             to = [w for w in self.workers if w is not sender and w.alive

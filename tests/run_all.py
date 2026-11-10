@@ -322,8 +322,14 @@ def main():
                     help="do not load the lemmas files of the benchmark families")
     ap.add_argument("--print_invariants", action="store_true",
                     help="print the invariants proved for each file")
-    ap.add_argument("--invariants_timeout", type=float, default=None,
-                    help="time limit of the invariant phase of a file (default: 3 x timeout)")
+    ap.add_argument("--invariant_phase", type=float, default=0, metavar="SECONDS",
+                    help="prove the invariants (Houdini) of a file in a phase before its"
+                         " properties, with this time limit (default 0: no phase, Houdini is"
+                         " one of the tasks of the checks)")
+    ap.add_argument("--from_scratch", action="store_true",
+                    help="each task from scratch, without the invariants or other results of"
+                         " the tasks before it in its file (default: they are shared); for"
+                         " the times of the experiments")
     ap.add_argument("--color", choices=("auto", "always", "never"), default="auto",
                     help="colors on the screen (default: auto, on a terminal unless"
                          " $NO_COLOR is set); the log is never colored")
@@ -392,17 +398,15 @@ def main():
         writer.writeheader()
         out_csv.flush()
     tally = {}
-    for f, program, properties in selected:
-        context: dict = {}
-        smt_trace.start_task(f, "invariants")
-        if args.strategy == "portfolio":
-            # the invariant phase of the file, with its own time limit
+
+    def phase(f, program, context: dict) -> None:
+        """The invariant phase (--invariant_phase), if any, with its own time limit."""
+        if args.strategy == "portfolio" and args.invariant_phase > 0:
+            smt_trace.start_task(f, "invariants")
             start = time.time()
             start_cpu = cpu.python_seconds() + (kind2.slice_cpu(os.getpid()) or 0)
-            limit = (args.invariants_timeout if args.invariants_timeout is not None
-                     else 3 * args.timeout)
-            entries = V.prove_invariants(program, args.participants, limit, context,
-                                         mode=args.mode, expand=expand,
+            entries = V.prove_invariants(program, args.participants, args.invariant_phase,
+                                         context, mode=args.mode, expand=expand,
                                          invgen=not args.no_invgen,
                                          user_invariants=not args.no_user_invariants,
                                          users_mode=args.users_mode)
@@ -415,8 +419,18 @@ def main():
                 say(f"{V.stem(f):>18}   {head}{V.invariant_summary(invs)} {elapsed}",
                     colored=f"{V.stem(f):>18}   {head}{V.invariant_summary(invs, C)}"
                             f" {C.dim(elapsed)}")
+
+    for f, program, properties in selected:
+        # the tasks of a file share the invariants (Houdini) and the other results in
+        # `context`, unless --from_scratch
+        context: dict = {}
+        if not args.from_scratch:
+            phase(f, program, context)
         for prop in properties:
             start = time.time()
+            if args.from_scratch:
+                context = {}
+                phase(f, program, context)      # in the wall time of the task (not its cpu)
 
             def check(prop=prop):
                 """The task, in a child process: its outcome, and the progress of Houdini,
@@ -456,6 +470,10 @@ def main():
             say(f"{V.stem(f):>18} - {desc} (cpu {cpu_task:.1f}s) [{wall:.1f}s]",
                 colored=f"{V.stem(f):>18} - {colored} "
                         f"{C.dim(f'(cpu {cpu_task:.1f}s) [{wall:.1f}s]')}")
+            if args.from_scratch and (args.print_invariants or LOG):
+                for line in V.invariant_report(context):
+                    say(f"{V.stem(f):>18}   {prop.name}: {line}",
+                        screen=args.print_invariants)
             if writer:
                 writer.writerow({"file": os.path.relpath(f, ROOT), "property": prop.name,
                                  "status": status, "method": method,
@@ -466,7 +484,7 @@ def main():
                                                  if cpu_solvers is not None else None),
                                  "cores": args.cores})
                 out_csv.flush()
-        if args.print_invariants or LOG:
+        if not args.from_scratch and (args.print_invariants or LOG):
             # always in the log; on the screen with --print_invariants
             for line in V.invariant_report(context):
                 say(f"{V.stem(f):>18}   {line}", screen=args.print_invariants)

@@ -282,6 +282,14 @@ def candidates(program: S.Program) -> List[S.Property]:
     return [r for r, _ in _typed(program)]
 
 
+def named(program: S.Program, names: List[str]) -> Tuple[List[S.Property], Dict[str, tuple]]:
+    """The templates of `program` with the given names (the candidates kept by `generate` in
+    another process: names are positions in the list of templates), and their keys."""
+    wanted = set(names)
+    typed = [(r, k) for r, k in _typed(program) if r.name in wanted]
+    return [r for r, _ in typed], {r.name: k for r, k in typed}
+
+
 def generate(program: S.Program, fuzzer: Fuzzer,
              seconds: float = 2.0) -> Tuple[List[S.Property], int, Dict[str, tuple]]:
     """The candidates that hold in the reachable states (all contracts constructed) of
