@@ -223,8 +223,12 @@ class Checker:
             arg, t = self._expr(e.arg, ctx.at(ctx.depth - 1))
             return replace(e, arg=arg), t
         if isinstance(e, S.IsEOA):
+            if not ctx.in_property:
+                raise _err("is_EOA(...) can only occur in properties", e)
             return replace(e, arg=self._expect(e.arg, S.ADDRESS, ctx)), S.BOOL
         if isinstance(e, S.SumMap):
+            if not ctx.in_property:
+                raise _err("sum(...) can only occur in properties", e)
             if isinstance(e.map, S.Balance):
                 return e, self.amount
             m, t = self._expr(e.map, ctx)
@@ -261,10 +265,6 @@ class Checker:
             decl = next((x for x in p.params if x.name == n), None)
             if decl:
                 return S.Param(c.name, p.name, n, e.pos), decl.type
-            if n == "sender":
-                return self._expr(S.Sender(e.pos), ctx)
-            if n == "value":
-                return self._expr(S.Value(e.pos), ctx)
         if n == "this":
             c = ctx.contract or self._single_contract(e)
             return S.ContractAddr(c.name, e.pos), S.ADDRESS
@@ -315,6 +315,8 @@ class Checker:
 
     def _binop(self, e: S.BinOp, ctx: _Ctx) -> Tuple[S.Expr, S.AnyType]:
         op = e.op
+        if op == "->" and not ctx.in_property:
+            raise _err("'->' can only occur in properties", e)
         if op in ("&&", "||", "->"):
             return replace(e, left=self._expect(e.left, S.BOOL, ctx),
                            right=self._expect(e.right, S.BOOL, ctx)), S.BOOL
@@ -347,6 +349,8 @@ class Checker:
         return r, t
 
     def _quant(self, e: S.Quant, ctx: _Ctx) -> Tuple[S.Expr, S.AnyType]:
+        if not ctx.in_property:
+            raise _err("quantifiers can only occur in properties", e)
         if e.var in RESERVED or e.var in self._bound or any(
                 c.field_decl(e.var) or c.proc(e.var) or c.name == e.var
                 for c in self.program.contracts):

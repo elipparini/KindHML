@@ -21,66 +21,66 @@ contract Lending {
         oracle = oracle_;
         p1 = p;
         w0[msg.sender] = s0;
-        w1[msg.sender] = s1
+        w1[msg.sender] = s1;
     }
 
-    function transfer0(address to, real n) {
+    function transfer0(address to, real n) public {
         require(n > 0 && w0[msg.sender] >= n);
         w0[msg.sender] -= n;
-        w0[to] += n
+        w0[to] += n;
     }
 
-    function transfer1(address to, real n) {
+    function transfer1(address to, real n) public {
         require(n > 0 && w1[msg.sender] >= n);
         w1[msg.sender] -= n;
-        w1[to] += n
+        w1[to] += n;
     }
 
-    function deposit0(real v) {
+    function deposit0(real v) public {
         require(v > 0 && w0[msg.sender] >= v);
         c0[msg.sender] += v;
         w0[msg.sender] -= v;
-        res0 += v
+        res0 += v;
     }
 
-    function redeem0(real v) {
+    function redeem0(real v) public {
         require(v > 0 && c0[msg.sender] >= v && res0 >= v);
         c0[msg.sender] -= v;
         res0 -= v;
         w0[msg.sender] += v;
-        require((c0[msg.sender] + c1[msg.sender] * p1) * 0.8 >= debt[msg.sender])
+        require((c0[msg.sender] + c1[msg.sender] * p1) * 0.8 >= debt[msg.sender]);
     }
 
-    function deposit1(real v) {
+    function deposit1(real v) public {
         require(v > 0 && w1[msg.sender] >= v);
         w1[msg.sender] -= v;
-        c1[msg.sender] += v
+        c1[msg.sender] += v;
     }
 
-    function redeem1(real v) {
+    function redeem1(real v) public {
         require(v > 0 && c1[msg.sender] >= v);
         c1[msg.sender] -= v;
         w1[msg.sender] += v;
-        require((c0[msg.sender] + c1[msg.sender] * p1) * 0.8 >= debt[msg.sender])
+        require((c0[msg.sender] + c1[msg.sender] * p1) * 0.8 >= debt[msg.sender]);
     }
 
-    function borrow(real v) {
+    function borrow(real v) public {
         require(v > 0 && res0 >= v);
         require((c0[msg.sender] + c1[msg.sender] * p1) * 0.8 >= debt[msg.sender]);
         res0 -= v;
         debt[msg.sender] += v;
-        w0[msg.sender] += v
+        w0[msg.sender] += v;
     }
 
-    function repay(real v) {
+    function repay(real v) public {
         require(v > 0 && w0[msg.sender] >= v && debt[msg.sender] >= v);
         w0[msg.sender] -= v;
         res0 += v;
-        debt[msg.sender] -= v
+        debt[msg.sender] -= v;
     }
 
     // repays v of the debt of b, and seizes collateral of b worth 1.1 * v
-    function liquidate(address b, real v) {
+    function liquidate(address b, real v) public {
         require(msg.sender != b && v > 0 && w0[msg.sender] >= v && debt[b] >= v);
         require((c0[b] + c1[b] * p1) * 0.8 < debt[b]);
         amt = 1.1 * v / p1;
@@ -90,11 +90,11 @@ contract Lending {
         debt[b] -= v;
         c1[b] -= amt;
         c1[msg.sender] += amt;
-        require((c0[b] + c1[b] * p1) * 0.8 <= debt[b])
+        require((c0[b] + c1[b] * p1) * 0.8 <= debt[b]);
     }
 
-    function setPrice(real p) {
+    function setPrice(real p) public {
         require(msg.sender == oracle && p > 0);
-        p1 = p
+        p1 = p;
     }
 }

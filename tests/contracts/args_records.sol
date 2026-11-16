@@ -5,12 +5,12 @@ contract C {
     constructor() {
     }
 
-    function g(int a) {
-        require(a == 1)
+    function g(int a) public {
+        require(a == 1);
     }
 
-    function h(int b) {
-        require(b == 2)
+    function h(int b) public {
+        require(b == 2);
     }
 }
 

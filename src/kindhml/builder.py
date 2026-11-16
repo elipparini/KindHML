@@ -17,6 +17,25 @@ from .grammar.KindHMLVisitor import KindHMLVisitor
 
 GROUNDTRUTH_RE = re.compile(r"@groundtruth:\s*(True|False)\b")
 
+# Words that Solidity does not accept as names (keywords, reserved words, sized types, and
+# the special functions `receive` and `fallback`).
+SOLIDITY_RESERVED = frozenset("""
+    abstract address anonymous as assembly bool break bytes calldata catch constant constructor
+    continue contract delete do else emit enum event external fallback false fixed for function
+    hex if immutable import indexed interface internal is library mapping memory modifier new
+    override payable pragma private public pure receive return returns storage string struct
+    true try type ufixed unchecked unicode using view virtual while int uint
+    wei gwei ether seconds minutes hours days weeks years
+    after alias apply auto byte case copyof default define final implements in inline let macro
+    match mutable null of partial promise reference relocatable sealed sizeof static supports
+    switch typedef typeof var
+    """.split())
+SOLIDITY_SIZED = re.compile(r"(u?int|bytes|u?fixed)[0-9]+(x[0-9]+)?")
+
+# Names that are resolved differently in contract code, with the Solidity spelling.
+CONTRACT_SPELLING = {"balance": "address(this).balance", "sender": "msg.sender",
+                     "value": "msg.value", "this": "address(this)"}
+
 QTYPES = {
     "int": S.INT, "uint": S.UINT, "real": S.REAL, "bool": S.BOOL, "address": S.ADDRESS,
     "method": S.METHOD, "proc": S.METHOD,
@@ -39,9 +58,15 @@ def _pos(ctx) -> S.Pos:
     return S.Pos(tok.line, tok.column + 1, tok.getInputStream().name)
 
 
+def _check_name(name: str, pos: S.Pos):
+    if name in SOLIDITY_RESERVED or SOLIDITY_SIZED.fullmatch(name):
+        raise KindHMLError(f"'{name}' is a reserved word of Solidity: it cannot be a name", pos)
+
+
 class _Builder(KindHMLVisitor):
     def __init__(self, tokens: CommonTokenStream):
         self.tokens = tokens
+        self.in_contract = False        # visiting contract code (Solidity syntax)
 
     # ---------------------------------------------------------- program
 
@@ -58,11 +83,16 @@ class _Builder(KindHMLVisitor):
         return S.Program(contracts, properties, balance_type)
 
     def visitContract(self, ctx):
+        _check_name(ctx.name.text, _pos(ctx))
         fields: List[S.VarDecl] = []
         procs: List[S.Procedure] = []
-        for m in ctx.member():
-            decl = self.visit(m)
-            (fields if isinstance(decl, S.VarDecl) else procs).append(decl)
+        self.in_contract = True
+        try:
+            for m in ctx.member():
+                decl = self.visit(m)
+                (fields if isinstance(decl, S.VarDecl) else procs).append(decl)
+        finally:
+            self.in_contract = False
         ctors = [p for p in procs if p.name == S.CONSTRUCTOR]
         if len(ctors) > 1:
             raise KindHMLError("more than one constructor", ctors[1].pos)
@@ -73,20 +103,36 @@ class _Builder(KindHMLVisitor):
         return S.Contract(ctx.name.text, tuple(fields), tuple(ctors + others), _pos(ctx))
 
     def visitFieldDecl(self, ctx):
+        _check_name(ctx.name.text, _pos(ctx.name))
         return S.VarDecl(self.visit(ctx.type_()), ctx.name.text, _pos(ctx))
 
     def _procedure(self, name, ctx):
+        """A constructor (no visibility, as in Solidity >= 0.7) or a function (exactly one of
+        `public` and `external`: every function can be called by a transaction)."""
         params = tuple(self.visit(p) for p in ctx.params().param()) if ctx.params() else ()
-        payable = any(m.getText() == "payable" for m in ctx.modifier())
+        mods = [m.getText() for m in ctx.modifier()]
+        for m in set(mods):
+            if mods.count(m) > 1:
+                raise KindHMLError(f"duplicate '{m}'", _pos(ctx))
+        visibility = [m for m in mods if m in ("public", "external")]
+        if name == S.CONSTRUCTOR and visibility:
+            raise KindHMLError("a constructor has no visibility ('public' or 'external')",
+                               _pos(ctx))
+        if name != S.CONSTRUCTOR and len(visibility) != 1:
+            raise KindHMLError(f"function '{name}' must be declared either 'public' or"
+                               " 'external'", _pos(ctx))
+        payable = "payable" in mods
         return S.Procedure(name, params, payable, self.visit(ctx.block()), _pos(ctx))
 
     def visitConstructorDecl(self, ctx):
         return self._procedure(S.CONSTRUCTOR, ctx)
 
     def visitFunctionDecl(self, ctx):
+        _check_name(ctx.name.text, _pos(ctx.name))
         return self._procedure(ctx.name.text, ctx)
 
     def visitParam(self, ctx):
+        _check_name(ctx.name.text, _pos(ctx.name))
         return S.VarDecl(self.visit(ctx.type_()), ctx.name.text, _pos(ctx))
 
     def visitIntType(self, ctx):
@@ -113,17 +159,10 @@ class _Builder(KindHMLVisitor):
     # ---------------------------------------------------------- statements
 
     def visitBlock(self, ctx):
-        return self.visit(ctx.stmts()) if ctx.stmts() else S.Skip(_pos(ctx))
-
-    def visitStmts(self, ctx):
         stmts = tuple(self.visit(s) for s in ctx.stmt())
-        return stmts[0] if len(stmts) == 1 else S.Seq(stmts, _pos(ctx))
-
-    def visitStmtBody(self, ctx):
-        return self.visit(ctx.getChild(0))
-
-    def visitSkipStmt(self, ctx):
-        return S.Skip(_pos(ctx))
+        if not stmts:
+            return S.Skip(_pos(ctx))
+        return stmts[0] if len(stmts) == 1 else S.Seq(stmts, _pos(ctx.stmt(0)))
 
     def visitRequireStmt(self, ctx):
         return S.Require(self.visit(ctx.expr()), _pos(ctx))
@@ -148,7 +187,12 @@ class _Builder(KindHMLVisitor):
         obj = self.visit(ctx.obj)
         args = self._exprs(ctx.exprs())
         method = ctx.method.text
-        if method == "transfer" and ctx.value is None:
+        if ctx.option is not None and ctx.option.text != "value":
+            raise KindHMLError(f"unsupported call option '{ctx.option.text}' (only 'value')",
+                               _pos(ctx.option))
+        if method == "transfer":
+            if ctx.value is not None:
+                raise KindHMLError("transfer takes no call options", pos)
             if len(args) != 1:
                 raise KindHMLError("transfer requires exactly one argument", pos)
             return S.Transfer(obj, args[0], pos)
@@ -157,9 +201,6 @@ class _Builder(KindHMLVisitor):
 
     def visitBlockStmt(self, ctx):
         return self.visit(ctx.block())
-
-    def visitParenStmt(self, ctx):
-        return self.visit(ctx.stmts())
 
     # ---------------------------------------------------------- properties
 
@@ -202,10 +243,24 @@ class _Builder(KindHMLVisitor):
         return S.BoolLit(ctx.getText() == "true", _pos(ctx))
 
     def visitNullLit(self, ctx):
+        if self.in_contract:
+            raise KindHMLError("write 'address(0)' for null in contract code", _pos(ctx))
         return S.NullLit(_pos(ctx))
 
     def visitPayableExpr(self, ctx):
         return self.visit(ctx.expr())
+
+    def visitAddressExpr(self, ctx):
+        """`address(0)` is null; `address(this)` is the address of the contract."""
+        pos = _pos(ctx)
+        arg = ctx.expr()
+        while isinstance(arg, KindHMLParser.ParenExprContext):
+            arg = arg.expr()
+        if isinstance(arg, KindHMLParser.IntLitContext) and int(arg.getText()) == 0:
+            return S.NullLit(pos)
+        if isinstance(arg, KindHMLParser.NameExprContext) and arg.getText() == "this":
+            return S.Name("this", pos)
+        raise KindHMLError("only address(0) and address(this) are supported", pos)
 
     def visitFunCallExpr(self, ctx):
         pos = _pos(ctx)
@@ -225,6 +280,9 @@ class _Builder(KindHMLVisitor):
     def visitNameExpr(self, ctx):
         pos = _pos(ctx)
         name = ctx.getText()
+        if self.in_contract and name in CONTRACT_SPELLING:
+            raise KindHMLError(f"write '{CONTRACT_SPELLING[name]}' for '{name}' in contract code",
+                               pos)
         if name in ("lastReverted", "reverted"):
             return S.Reverted(pos)
         if name == "this":
@@ -257,6 +315,9 @@ class _Builder(KindHMLVisitor):
 
     def _binop(self, ctx, op=None):
         op = op or ctx.op.text
+        if self.in_contract and op in ("and", "or"):
+            raise KindHMLError(f"write '{'&&' if op == 'and' else '||'}' for '{op}' in contract"
+                               " code", _pos(ctx))
         op = {"and": "&&", "or": "||", "implies": "->"}.get(op, op)
         return S.BinOp(op, self.visit(ctx.expr(0)), self.visit(ctx.expr(1)), _pos(ctx))
 

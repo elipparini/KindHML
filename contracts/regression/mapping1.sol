@@ -1,8 +1,8 @@
 contract Mapping1 {
     mapping (address => int) m;
 
-    function foo() {
-        m[msg.sender] = m[msg.sender] + 1
+    function foo() public {
+        m[msg.sender] = m[msg.sender] + 1;
     }
 }  
 

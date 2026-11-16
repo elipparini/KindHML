@@ -121,7 +121,7 @@ def setup(path):
 def test_transactions_increase_the_block_number():
     """A transaction increases the block number by its `blocks` before the body runs; a
     negative increase reverts, and a reverted transaction leaves the block number unchanged."""
-    program, _ = check(parse("contract C { int t; function f() { t = block.number } }"))
+    program, _ = check(parse("contract C { int t; function f() public { t = block.number; } }"))
     system = System.make(program, 1)
     enc, interp = Encoder(system), Interpreter(system)
     ev = Evaluator(enc.program()[0])

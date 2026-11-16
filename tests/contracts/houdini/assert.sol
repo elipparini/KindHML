@@ -8,19 +8,19 @@ contract C {
     int total;
 
     constructor() {
-        total = 0
+        total = 0;
     }
 
-    function dep(int v) {
+    function dep(int v) public {
         require(v > 0);
         d[msg.sender] += v;
-        total += v
+        total += v;
     }
 
-    function wd(int v) {
+    function wd(int v) public {
         require(v > 0 && v <= d[msg.sender]);
         d[msg.sender] -= v;
-        total -= v
+        total -= v;
     }
 }
 

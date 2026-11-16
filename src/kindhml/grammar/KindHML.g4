@@ -1,9 +1,10 @@
 // Grammar of KindHML input files: one or more contracts followed by properties (`program`), or
 // only properties (`spec`: the shared properties of a benchmark family, see contracts/README.md).
-// Contract expressions and property formulas share the rule `expr`; the type checker
-// restricts which constructs may occur in each context. Reserved names such as
-// `msg.sender`, `balance`, `this`, `lastReverted`, `old(e)`, `is_EOA(e)` are
-// ordinary identifiers here and are resolved by the AST builder.
+// The contract part is Solidity syntax, extended with the type `real` and the pragma
+// `pragma balance real;`. Contract expressions and property formulas share the rule `expr`;
+// the builder and the type checker restrict which constructs may occur in each context.
+// Reserved names such as `msg.sender`, `balance`, `this`, `lastReverted`, `old(e)`, `is_EOA(e)`
+// are ordinary identifiers here and are resolved by the AST builder.
 
 grammar KindHML;
 
@@ -13,14 +14,14 @@ spec : property_* EOF ;
 
 // `pragma balance real;` makes balances, values and amounts real (default: int). The key is
 // an identifier (`balance` must remain one); the builder checks it.
-pragma : 'pragma' key=ID type_ ';'? ;
+pragma : 'pragma' key=ID type_ ';' ;
 
 // ---------------------------------------------------------------- contracts
 
 contract : 'contract' name=ID '{' member* '}' ;
 
 member
-    : type_ name=ID ';'?                                          # FieldDecl
+    : type_ name=ID ';'                                           # FieldDecl
     | 'constructor' '(' params? ')' modifier* block               # ConstructorDecl
     | 'function' name=ID '(' params? ')' modifier* block          # FunctionDecl
     ;
@@ -39,22 +40,17 @@ type_
     | 'mapping' '(' 'address' '=>' type_ ')'                      # MappingType
     ;
 
-block : '{' stmts? '}' ;
+block : '{' stmt* '}' ;
 
-// Statements are separated by ';'; a trailing ';' is allowed.
-stmts : stmt (';' stmt)* ';'? ;
-
+// As in Solidity, simple statements end with ';', blocks and conditionals do not. A contract
+// call may pass ether with the call option `{value: e}` (the builder checks the key).
 stmt
-    : 'skip'                                                      # SkipStmt
-    | 'require' '(' expr ')'                                      # RequireStmt
-    | 'if' '(' expr ')' body=stmtBody ('else' orelse=stmtBody)?   # IfStmt
-    | target=ID ('[' key=expr ']')? op=('=' | '+=' | '-=') value=expr   # AssignStmt
-    | obj=expr '.' method=ID '(' exprs? ')' ('$' value=expr)?     # CallStmt
+    : 'require' '(' expr ')' ';'                                  # RequireStmt
+    | 'if' '(' expr ')' body=stmt ('else' orelse=stmt)?           # IfStmt
+    | target=ID ('[' key=expr ']')? op=('=' | '+=' | '-=') value=expr ';'   # AssignStmt
+    | obj=expr '.' method=ID ('{' option=ID ':' value=expr '}')? '(' exprs? ')' ';'   # CallStmt
     | block                                                       # BlockStmt
-    | '(' stmts ')'                                               # ParenStmt
     ;
-
-stmtBody : block | stmt ;
 
 // ---------------------------------------------------------------- properties
 
@@ -79,6 +75,7 @@ expr
     | ('true' | 'false')                                          # BoolLit
     | 'null'                                                      # NullLit
     | 'payable' '(' expr ')'                                      # PayableExpr
+    | 'address' '(' expr ')'                                      # AddressExpr
     | fn=ID '(' exprs? ')'                                        # FunCallExpr
     | ID                                                          # NameExpr
     | expr '.' ID                                                 # MemberExpr

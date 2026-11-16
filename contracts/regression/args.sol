@@ -1,13 +1,13 @@
 contract C { 
     int v; 
 
-    function add(int x) { 
+    function add(int x) public { 
         require(x >= 0);
-        v=v+x
+        v=v+x;
     } 
         
-    function set(int y) { 
-        v=y
+    function set(int y) public { 
+        v=y;
     }
 }
 

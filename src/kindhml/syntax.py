@@ -316,7 +316,7 @@ class Transfer(Stmt):
 
 @dataclass(frozen=True)
 class Call(Stmt):
-    """Contract call `callee.proc(args) $ value` (unfolded by the desugaring)."""
+    """Contract call `callee.proc{value: value}(args)` (unfolded by the desugaring)."""
     callee: Expr
     proc: str
     args: Tuple[Expr, ...]
@@ -390,7 +390,7 @@ class SetBlockNum(Stmt):
 
 @dataclass(frozen=True)
 class Unfold(Stmt):
-    """The contract call `callee.proc(args) $ value` made by `caller`, with the core body of
+    """The contract call `callee.proc{value: value}(args)` made by `caller`, with the core body of
     the callee (initPay, constructed guard, uint guards, body). In `body`, `Sender`, `Value`
     and `Param(callee, proc, x)` denote the caller, the value, and the actual parameters,
     evaluated at the call point (Sect. `sec:encoding:contract`)."""

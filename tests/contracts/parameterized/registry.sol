@@ -11,19 +11,19 @@ contract Registry {
     int count;
 
     constructor () {
-        count = 0
+        count = 0;
     }
 
-    function register() {
+    function register() public {
         require(registered[msg.sender] == 0);
         registered[msg.sender] = 1;
-        count = count + 1
+        count = count + 1;
     }
 
-    function unregister() {
+    function unregister() public {
         require(registered[msg.sender] == 1);
         registered[msg.sender] = 0;
-        count = count - 1
+        count = count - 1;
     }
 }
 

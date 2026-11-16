@@ -21,11 +21,11 @@ FAMILIES = sorted(os.path.dirname(p)
 BANK = """
 contract Bank {
     mapping (address => int) funds;
-    function deposit() payable { funds[msg.sender] += msg.value }
-    function withdraw(uint amount) {
+    function deposit() public payable { funds[msg.sender] += msg.value; }
+    function withdraw(uint amount) public {
         require(amount <= funds[msg.sender]);
         funds[msg.sender] -= amount;
-        msg.sender.transfer(amount)
+        msg.sender.transfer(amount);
     }
 }
 """
@@ -83,8 +83,8 @@ def write_family(folder, files):
 
 
 FAMILY = {
-    "c.sol": "contract C { int x; function inc() { x = x + 1 } }",
-    "c_v2.sol": "contract C { int x; function inc() { x = x - 1 } }",
+    "c.sol": "contract C { int x; function inc() public { x = x + 1; } }",
+    "c_v2.sol": "contract C { int x; function inc() public { x = x - 1; } }",
     V.SPEC: "invariant Pos { x >= 0 }\n"
             "property Inc { forall a : address . << a : C.inc() >> x > old(x) }\n",
     "c_v2.hml": "property Inc { forall a : address . << a : C.inc() >> x < old(x) }\n"
@@ -231,10 +231,10 @@ def test_procedure_named_transfer():
     contract = """
 contract D {
     int n;
-    function transfer(int a) { n = n + a }
+    function transfer(int a) public { n = n + a; }
 }
 contract C {
-    function f() { D.transfer(5) }
+    function f() public { D.transfer(5); }
 }
 """
     rejects("true", "'transfer' is reserved", contract)
@@ -313,17 +313,17 @@ def test_quantified_name_clash():
 
 def test_lastreverted_in_contract():
     with pytest.raises(KindHMLError, match="only occur in properties"):
-        checked("", "contract C { bool b; function f() { b = lastReverted } }")
+        checked("", "contract C { bool b; function f() public { b = lastReverted; } }")
 
 
 def test_assign_to_parameter():
     with pytest.raises(KindHMLError, match="only fields can be assigned"):
-        checked("", "contract C { function f(int x) { x = 1 } }")
+        checked("", "contract C { function f(int x) public { x = 1; } }")
 
 
 def test_assign_whole_mapping():
     with pytest.raises(KindHMLError, match="whole mapping"):
-        checked("", "contract C { mapping(address => int) m; function f() { m = 1 } }")
+        checked("", "contract C { mapping(address => int) m; function f() public { m = 1; } }")
 
 
 # ---------------------------------------------------------------- reals
@@ -333,7 +333,7 @@ contract P {
     real r;
     int n;
     mapping (address => real) m;
-    function f(real x, int k) payable { r = x + k; m[msg.sender] = 1; n = k }
+    function f(real x, int k) public payable { r = x + k; m[msg.sender] = 1; n = k; }
 }
 """
 
@@ -363,11 +363,11 @@ def test_mod_on_reals():
 
 def test_real_into_int():
     with pytest.raises(KindHMLError, match="type int, found real"):
-        checked("", "contract C { int n; function f(real x) { n = x } }")
+        checked("", "contract C { int n; function f(real x) public { n = x; } }")
 
 
 def test_integer_division_converted_to_real_warns():
-    _, warnings = check(parse("contract C { real r; function f(int a) { r = a / 2 } }"))
+    _, warnings = check(parse("contract C { real r; function f(int a) public { r = a / 2; } }"))
     assert any("integer division converted to real" in w for w in warnings)
 
 
@@ -380,8 +380,8 @@ def test_real_value_needs_real_balances():
 
 def test_amounts_are_real_with_real_balances():
     with pytest.raises(KindHMLError, match="type int, found real"):
-        checked("", "pragma balance real; contract C { int x; function f() payable"
-                    " { x = msg.value } }")
+        checked("", "pragma balance real; contract C { int x; function f() public payable"
+                    " { x = msg.value; } }")
 
 
 def test_invariant_declaration():
@@ -398,3 +398,135 @@ def test_bad_pragma():
     for text in ("pragma balance bool;", "pragma value real;"):
         with pytest.raises(KindHMLError, match="only pragmas"):
             checked("", text + " contract C { }")
+
+
+# ---------------------------------------------------------------- Solidity syntax of contracts
+
+def body_of(contract: str, proc: str = "f") -> S.Stmt:
+    """The resolved body of procedure `proc` of the contract `C`."""
+    return checked("", contract).contract("C").proc(proc).body
+
+
+def test_solidity_statements():
+    """`;` ends simple statements, not blocks or conditionals; an empty block is skip; the
+    branches of `if` may be single statements."""
+    body = body_of("contract C { int x; int y; function f(int c) public {"
+                   " if (c > 0) x = 1; else { y = 2; x = 3; } {} } }")
+    assert isinstance(body, S.Seq) and len(body.stmts) == 2
+    branch = body.stmts[0]
+    assert isinstance(branch, S.If) and isinstance(branch.then, S.Assign)
+    assert isinstance(branch.orelse, S.Seq) and isinstance(body.stmts[1], S.Skip)
+    assert isinstance(body_of("contract C { function f() public {} }"), S.Skip)
+
+
+@pytest.mark.parametrize("text", [
+    "contract C { int x; function f() public { x = 1 } }",           # no ';'
+    "contract C { int x function f() public { x = 1; } }",           # field without ';'
+    "contract C { function f() public { skip } }",
+    "contract C { int x; function f() public { (x = 1; x = 2) } }",
+    "contract C { int x; function f() public { if (true) { x = 1; }; } }",
+    "pragma balance real contract C { }",
+])
+def test_old_statement_syntax_is_rejected(text):
+    with pytest.raises(KindHMLError, match="syntax error"):
+        parse(text)
+
+
+CALLS = """
+contract D { int n; function g(int a) public payable { n = a; } }
+contract C { function f() public payable { %s } }
+"""
+
+
+def test_call_with_value_option():
+    call = body_of(CALLS % "D.g{value: msg.value}(5);")
+    assert isinstance(call, S.Call) and call.proc == "g"
+    assert isinstance(call.value, S.Value) and call.args == (S.IntLit(5),)
+    assert body_of(CALLS % "D.g(5);").value == S.IntLit(0)
+
+
+@pytest.mark.parametrize("call, message", [
+    ("D.g(5) $ 1;", "syntax error"),
+    ("D.g{gas: 1}(5);", "unsupported call option 'gas'"),
+    ("msg.sender.transfer{value: 1}(1);", "transfer takes no call options"),
+])
+def test_bad_calls(call, message):
+    with pytest.raises(KindHMLError, match=message):
+        checked("", CALLS % call)
+
+
+@pytest.mark.parametrize("header, message", [
+    ("function f()", "either 'public' or 'external'"),
+    ("function f() public external", "either 'public' or 'external'"),
+    ("function f() public public", "duplicate 'public'"),
+    ("constructor() public", "no visibility"),
+])
+def test_visibility(header, message):
+    with pytest.raises(KindHMLError, match=message):
+        parse("contract C { " + header + " {} }")
+
+
+def test_external_function():
+    program = checked("", "contract C { function f() external payable {} }")
+    assert program.contracts[0].proc("f").payable
+
+
+@pytest.mark.parametrize("text", [
+    "contract var { }",
+    "contract C { int default; }",
+    "contract C { uint256 x; }",                    # a type of Solidity, not of KindHML
+    "contract C { int x; function receive() public payable {} }",
+    "contract C { function f(int uint8) public {} }",
+    "contract C { function f(int bytes32) public {} }",
+])
+def test_solidity_reserved_words(text):
+    with pytest.raises(KindHMLError, match="reserved word of Solidity|syntax error"):
+        parse(text)
+
+
+def test_address_literals_in_contracts():
+    """`address(0)` is null and `address(this)` the contract, as in Solidity."""
+    body = body_of("contract C { address a; function f() public {"
+                   " require(a != address(0) && a != address(this));"
+                   " require(address(this).balance > 0); } }")
+    first, second = body.stmts
+    assert first.cond.left.right == S.NullLit()
+    assert first.cond.right.right == S.ContractAddr("C")
+    assert second.cond.left == S.Index(S.Balance(), S.ContractAddr("C"))
+
+
+def test_address_zero_in_properties():
+    """In properties, `address(0)` is a synonym of `null`."""
+    assert formula("funds[address(0)] == funds[null]") == "(funds[null] == funds[null])"
+
+
+@pytest.mark.parametrize("expr, message", [
+    ("null", r"address\(0\)"),
+    ("this", r"address\(this\)"),
+    ("sender", "msg.sender"),
+    ("value == 0", "msg.value"),
+    ("balance > 0", r"address\(this\).balance"),
+    ("balance[a] > 0", r"address\(this\).balance"),
+    ("address(a)", r"only address\(0\) and address\(this\)"),
+    ("address(5)", r"only address\(0\) and address\(this\)"),
+])
+def test_contract_code_uses_solidity_names(expr, message):
+    text = "contract C { address a; bool b; function f() public { require(%s); } }"
+    with pytest.raises(KindHMLError, match=message):
+        checked("", text % (expr if "==" in expr or ">" in expr else f"{expr} == a"))
+
+
+@pytest.mark.parametrize("expr, message", [
+    ("b and b", "write '&&'"),
+    ("b or b", r"write '\|\|'"),
+    ("b -> b", "only occur in properties"),
+    ("b implies b", "only occur in properties"),
+    ("is_EOA(a)", "only occur in properties"),
+    ("sum(m) > 0", "only occur in properties"),
+    ("forall x : int . x > 0", "only occur in properties"),
+])
+def test_property_operators_rejected_in_contracts(expr, message):
+    text = ("contract C { address a; bool b; mapping (address => int) m;"
+            " function f() public { require(%s); } }")
+    with pytest.raises(KindHMLError, match=message):
+        checked("", text % expr)

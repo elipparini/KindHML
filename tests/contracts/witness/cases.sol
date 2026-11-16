@@ -15,38 +15,38 @@ contract C {
         require(s > 0);
         w[msg.sender] = s;
         p = 1;
-        r = 1
+        r = 1;
     }
 
-    function give(address to, int v) {
+    function give(address to, int v) public {
         require(v > 0 && w[msg.sender] >= v);
         w[msg.sender] -= v;
-        w[to] += v
+        w[to] += v;
     }
 
-    function put(int v) {
+    function put(int v) public {
         require(v > 0 && w[msg.sender] >= v);
         w[msg.sender] -= v;
-        c[msg.sender] += v
+        c[msg.sender] += v;
     }
 
-    function owe(int v) {
+    function owe(int v) public {
         require(v > 0);
-        d[msg.sender] += v
+        d[msg.sender] += v;
     }
 
-    function grow() {
-        r = r * 2
+    function grow() public {
+        r = r * 2;
     }
 
-    function price(int v) {
+    function price(int v) public {
         require(v > 0);
-        p = v
+        p = v;
     }
 
-    function seize(address x) {
+    function seize(address x) public {
         require(c[x] * p < d[x] * r);
-        require(p >= 2 || c[x] > 0)
+        require(p >= 2 || c[x] > 0);
     }
 }
 

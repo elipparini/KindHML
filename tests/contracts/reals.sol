@@ -8,27 +8,27 @@ contract Pool {
 
     constructor(real r) {
         require(r > 0);
-        rate = r
+        rate = r;
     }
 
-    function deposit(real a) {
+    function deposit(real a) public {
         require(a > 0);
         share[msg.sender] += a;
         total = total + a;
-        count += 1
+        count += 1;
     }
 
-    function scale(real k) {
-        rate = rate / k
+    function scale(real k) public {
+        rate = rate / k;
     }
 
-    function average() {
+    function average() public {
         require(count > 0);
-        rate = total / count
+        rate = total / count;
     }
 
-    function halve(int n) {
-        rate = n / 2
+    function halve(int n) public {
+        rate = n / 2;
     }
 }
 

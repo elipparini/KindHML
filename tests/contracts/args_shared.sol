@@ -6,9 +6,9 @@ contract D {
     constructor() {
     }
 
-    function set(int a) {
+    function set(int a) public {
         require(a != last);
-        last = a
+        last = a;
     }
 }
 

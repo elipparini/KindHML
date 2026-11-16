@@ -264,7 +264,7 @@ def test_refuted_after_an_expanded_address_argument(tmp_path):
     the call is run with every address (a default 0 was not an address)."""
     path = tmp_path / "c.sol"
     path.write_text("contract C { mapping (address => int) m;"
-                    " function set(address b) { m[b] = 1 } }\n"
+                    " function set(address b) public { m[b] = 1; } }\n"
                     "invariant Zero { forall u : address . m[u] == 0 }\n")
     program, _ = V.load(str(path))
     c = Checks(program, 2, "inline", ("address", "method"))
@@ -281,8 +281,8 @@ def test_step_has_one_input_per_numeric_variable(tmp_path):
     `refuted_after` read one copy only (lending-int: a nonzero value for the constructor, which
     is not payable, so every replay reverted and Houdini dropped all generated candidates)."""
     path = tmp_path / "c.sol"
-    path.write_text("contract C { int x; constructor(address o, int s) { require(s > 0); x = s }"
-                    " function f(int n, address a) { x = n } }\n"
+    path.write_text("contract C { int x; constructor(address o, int s) { require(s > 0); x = s; }"
+                    " function f(int n, address a) public { x = n; } }\n"
                     "invariant Small { x <= 1 }\n")
     program, _ = V.load(str(path))
     c = Checks(program, 3, "inline", ("address", "method"), ghost_sums=True)

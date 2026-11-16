@@ -9,19 +9,19 @@ contract Splitter {
     constructor(address a_, address b_) {
         require(a_ != b_);
         a = a_;
-        b = b_
+        b = b_;
     }
 
-    function receive() payable { skip }
+    function deposit() public payable {}
 
-    function split() {
-        a.transfer(balance / 2);
-        b.transfer(balance);
-        splits += 1
+    function split() public {
+        a.transfer(address(this).balance / 2);
+        b.transfer(address(this).balance);
+        splits += 1;
     }
 
-    function give(uint k) {
-        a.transfer(k)
+    function give(uint k) public {
+        a.transfer(k);
     }
 }
 
@@ -56,7 +56,7 @@ property Split_not_payable {
 property Small_payment {
     (exists v : address . is_EOA(v) && balance[v] > 0) ->
     exists u : address . exists x : real .
-        << u : Splitter.receive() $ x >> (balance > old(balance) && balance < old(balance) + 0.5)
+        << u : Splitter.deposit() $ x >> (balance > old(balance) && balance < old(balance) + 0.5)
 }
 
 // @groundtruth: True

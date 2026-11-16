@@ -9,17 +9,17 @@ contract C {
 
     constructor() {
         debt = 0.3;
-        rate = 1.1
+        rate = 1.1;
     }
 
-    function grow() {
-        rate = rate * 1.1
+    function grow() public {
+        rate = rate * 1.1;
     }
 
-    function pay(real v) {
+    function pay(real v) public {
         require(v > 0 && debt * rate >= v);
         debt -= v / rate;
-        if (debt == 0) { repaid = true }
+        if (debt == 0) { repaid = true; }
     }
 }
 

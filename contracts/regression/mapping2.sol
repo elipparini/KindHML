@@ -3,23 +3,23 @@ contract Mapping2 {
     address owner; 
 
     constructor() {
-        owner = msg.sender
+        owner = msg.sender;
     }
 
-    function foo() {
-        m[msg.sender] = 10
+    function foo() public {
+        m[msg.sender] = 10;
     }
 
-    function faa() {
-        require(m[msg.sender] > 10)
+    function faa() public {
+        require(m[msg.sender] > 10);
     }
 
-    function fee() {
-        m[msg.sender] = m[msg.sender] + 1
+    function fee() public {
+        m[msg.sender] = m[msg.sender] + 1;
     }
 
-    function fii() {
-        require(m[owner] > m[msg.sender])
+    function fii() public {
+        require(m[owner] > m[msg.sender]);
     }
 }  
 

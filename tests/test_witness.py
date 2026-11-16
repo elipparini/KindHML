@@ -57,9 +57,9 @@ SOURCE = """
 pragma balance real;
 contract C {
     real r;
-    constructor() { r = 0.0 }
-    function set(real v) { r = v }
-    function inc() { r = r + 1.0 }
+    constructor() { r = 0.0; }
+    function set(real v) public { r = v; }
+    function inc() public { r = r + 1.0; }
 }
 property Here { forall a : address . << a : C.inc() >> exists f : method .
     exists args : calldataargs . << a : C.f(args) >> r == 1.0 }

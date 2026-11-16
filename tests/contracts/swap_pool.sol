@@ -13,40 +13,40 @@ contract Pool {
     constructor(real s0, real s1) {
         require(s0 > 0 && s1 > 0);
         t0[msg.sender] = s0;
-        t1[msg.sender] = s1
+        t1[msg.sender] = s1;
     }
 
-    function transfer0(address to, real n) {
+    function transfer0(address to, real n) public {
         require(n > 0 && t0[msg.sender] >= n);
         t0[msg.sender] -= n;
-        t0[to] += n
+        t0[to] += n;
     }
 
-    function init(real x0, real x1) {
+    function init(real x0, real x1) public {
         require(r0 == 0 && x0 > 0 && x1 > 0);
         require(t0[msg.sender] >= x0 && t1[msg.sender] >= x1);
         t0[msg.sender] -= x0;
         t1[msg.sender] -= x1;
         r0 = x0;
-        r1 = x1
+        r1 = x1;
     }
 
-    function swap0(real x) {
+    function swap0(real x) public {
         require(r0 > 0 && x > 0 && t0[msg.sender] >= x);
         out = x * r1 / (r0 + x);
         t0[msg.sender] -= x;
         r0 += x;
         r1 -= out;
-        t1[msg.sender] += out
+        t1[msg.sender] += out;
     }
 
-    function swap1(real x) {
+    function swap1(real x) public {
         require(r1 > 0 && x > 0 && t1[msg.sender] >= x);
         out = x * r0 / (r1 + x);
         t1[msg.sender] -= x;
         r1 += x;
         r0 -= out;
-        t0[msg.sender] += out
+        t0[msg.sender] += out;
     }
 }
 

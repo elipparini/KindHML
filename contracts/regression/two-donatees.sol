@@ -6,14 +6,14 @@ contract TwoDonatee {
 
     constructor(int initial_v) {
         p1 = msg.sender;
-        started = false
+        started = false;
     }
 
-    function join() payable {
+    function join() public payable {
         require(msg.sender != p1);
         require(!started);
         p2 = msg.sender;
-        started = true
+        started = true;
     }
 
     
@@ -31,14 +31,14 @@ contract TwoDonatee {
         }
     }*/
     
-    function donate(int donatee_index) payable {
+    function donate(int donatee_index) public payable {
         require(started);
         require(donatee_index == 1 || donatee_index == 2);
         if (donatee_index == 1) {
-            p1.transfer(msg.value)
+            p1.transfer(msg.value);
         }
         else {
-            p2.transfer(msg.value)
+            p2.transfer(msg.value);
         }
     }
 

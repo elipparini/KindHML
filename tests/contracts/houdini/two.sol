@@ -8,13 +8,13 @@ contract C {
 
     constructor() {
         x = 0;
-        y = 0
+        y = 0;
     }
 
-    function inc(int v) {
+    function inc(int v) public {
         require(v > 0);
         x += v;
-        y += v
+        y += v;
     }
 }
 

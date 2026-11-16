@@ -1,12 +1,10 @@
 contract C4 {
   
-  constructor () {
-    skip
-  }
+  constructor () {}
 
-  function pay(int amount) {
-    require (amount<=(balance - 1));
-    payable(sender).transfer(amount)
+  function pay(int amount) public {
+    require (amount<=(address(this).balance - 1));
+    payable(msg.sender).transfer(amount);
   }
 }
 

@@ -18,50 +18,50 @@ contract Pool {
         require(s0 > 0 && s1 > 0 && p0 > 0);
         p = p0;
         res = s0;
-        w1[msg.sender] = s1
+        w1[msg.sender] = s1;
     }
 
-    function transfer0(address to, real n) {
+    function transfer0(address to, real n) public {
         require(n > 0 && w0[msg.sender] >= n);
         w0[msg.sender] -= n;
-        w0[to] += n
+        w0[to] += n;
     }
 
-    function transfer1(address to, real n) {
+    function transfer1(address to, real n) public {
         require(n > 0 && w1[msg.sender] >= n);
         w1[msg.sender] -= n;
-        w1[to] += n
+        w1[to] += n;
     }
 
-    function deposit(real v) {
+    function deposit(real v) public {
         require(v > 0 && w1[msg.sender] >= v);
         w1[msg.sender] -= v;
-        c[msg.sender] += v
+        c[msg.sender] += v;
     }
 
-    function withdraw(real v) {
+    function withdraw(real v) public {
         require(v > 0 && c[msg.sender] >= v);
         c[msg.sender] -= v;
         w1[msg.sender] += v;
-        require(c[msg.sender] * p * 0.8 >= debt[msg.sender])
+        require(c[msg.sender] * p * 0.8 >= debt[msg.sender]);
     }
 
-    function borrow(real v) {
+    function borrow(real v) public {
         require(v > 0 && res >= v);
         res -= v;
         debt[msg.sender] += v;
         w0[msg.sender] += v;
-        require(c[msg.sender] * p * 0.8 >= debt[msg.sender])
+        require(c[msg.sender] * p * 0.8 >= debt[msg.sender]);
     }
 
-    function repay(real v) {
+    function repay(real v) public {
         require(v > 0 && w0[msg.sender] >= v && debt[msg.sender] >= v);
         w0[msg.sender] -= v;
         res += v;
-        debt[msg.sender] -= v
+        debt[msg.sender] -= v;
     }
 
-    function liquidate(address b, real v) {
+    function liquidate(address b, real v) public {
         require(msg.sender != b && v > 0 && w0[msg.sender] >= v && debt[b] >= v);
         require(c[b] * p * 0.8 < debt[b]);
         amt = 1.1 * v / p;
@@ -70,12 +70,12 @@ contract Pool {
         res += v;
         debt[b] -= v;
         c[b] -= amt;
-        c[msg.sender] += amt
+        c[msg.sender] += amt;
     }
 
-    function setPrice(real q) {
+    function setPrice(real q) public {
         require(q > 0);
-        p = q
+        p = q;
     }
 }
 

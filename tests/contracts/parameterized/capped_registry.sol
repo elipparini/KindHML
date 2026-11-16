@@ -6,15 +6,15 @@ contract Registry {
     int count;
 
     constructor () {
-        count = 0
+        count = 0;
     }
 
     // at most two users register
-    function register() {
+    function register() public {
         require(count < 2);
         require(registered[msg.sender] == 0);
         registered[msg.sender] = 1;
-        count = count + 1
+        count = count + 1;
     }
 }
 

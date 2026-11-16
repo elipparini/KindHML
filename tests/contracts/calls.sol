@@ -3,21 +3,21 @@ contract Token {
     mapping (address => int) bal;
     int supply;
 
-    function mint(address to, int n) payable {
+    function mint(address to, int n) public payable {
         require(n > 0);
         bal[to] += n;
-        supply += n
+        supply += n;
     }
 
-    function seen(int b) payable {
+    function seen(int b) public payable {
         // b is evaluated at the call point, before the transfer of msg.value
-        supply = b
+        supply = b;
     }
 
-    function give(address to, int n) {
+    function give(address to, int n) public {
         require(bal[msg.sender] >= n);
         bal[msg.sender] -= n;
-        bal[to] += n
+        bal[to] += n;
     }
 }
 
@@ -25,41 +25,37 @@ contract Shop {
     int sold;
     address last;
 
-    constructor() payable {
-        skip
-    }
+    constructor() payable {}
 
-    function buy(int n) payable {
+    function buy(int n) public payable {
         require(msg.value == n);
         sold += n;
         last = msg.sender;
-        Token.mint(msg.sender, n) $ msg.value
+        Token.mint{value: msg.value}(msg.sender, n);
     }
 
-    function fund() payable {
-        skip
+    function fund() public payable {}
+
+    function report() public {
+        Token.seen{value: 1}(address(this).balance);
     }
 
-    function report() {
-        Token.seen(balance) $ 1
-    }
-
-    function relay(int n) {
+    function relay(int n) public {
         Router.forward(n);
-        sold = sold - n
+        sold = sold - n;
     }
 }
 
 contract Router {
     int hops;
 
-    function forward(int n) {
+    function forward(int n) public {
         hops += 1;
-        Token.give(this, n)
+        Token.give(address(this), n);
     }
 
-    function pay(int n) payable {
-        Token.mint(msg.sender, 10 / n) $ msg.value
+    function pay(int n) public payable {
+        Token.mint{value: msg.value}(msg.sender, 10 / n);
     }
 }
 

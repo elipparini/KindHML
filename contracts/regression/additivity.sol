@@ -3,11 +3,11 @@ contract Additivity {
     int v;
 
     constructor(int initial_v) {
-        v = initial_v
+        v = initial_v;
     }
 
-    function add(int c) {
-        v = v + c
+    function add(int c) public {
+        v = v + c;
     }
 }
 property P1_true {

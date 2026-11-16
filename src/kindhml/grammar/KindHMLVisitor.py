@@ -94,16 +94,6 @@ class KindHMLVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
-    # Visit a parse tree produced by KindHMLParser#stmts.
-    def visitStmts(self, ctx:KindHMLParser.StmtsContext):
-        return self.visitChildren(ctx)
-
-
-    # Visit a parse tree produced by KindHMLParser#SkipStmt.
-    def visitSkipStmt(self, ctx:KindHMLParser.SkipStmtContext):
-        return self.visitChildren(ctx)
-
-
     # Visit a parse tree produced by KindHMLParser#RequireStmt.
     def visitRequireStmt(self, ctx:KindHMLParser.RequireStmtContext):
         return self.visitChildren(ctx)
@@ -126,16 +116,6 @@ class KindHMLVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by KindHMLParser#BlockStmt.
     def visitBlockStmt(self, ctx:KindHMLParser.BlockStmtContext):
-        return self.visitChildren(ctx)
-
-
-    # Visit a parse tree produced by KindHMLParser#ParenStmt.
-    def visitParenStmt(self, ctx:KindHMLParser.ParenStmtContext):
-        return self.visitChildren(ctx)
-
-
-    # Visit a parse tree produced by KindHMLParser#stmtBody.
-    def visitStmtBody(self, ctx:KindHMLParser.StmtBodyContext):
         return self.visitChildren(ctx)
 
 
@@ -166,6 +146,11 @@ class KindHMLVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by KindHMLParser#NullLit.
     def visitNullLit(self, ctx:KindHMLParser.NullLitContext):
+        return self.visitChildren(ctx)
+
+
+    # Visit a parse tree produced by KindHMLParser#AddressExpr.
+    def visitAddressExpr(self, ctx:KindHMLParser.AddressExprContext):
         return self.visitChildren(ctx)
 
 

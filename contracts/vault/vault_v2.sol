@@ -19,32 +19,32 @@ contract Vault {
         owner = msg.sender;
         recovery = recovery_;
         wait_time = wait_time_;
-        state = 0 // IDLE
+        state = 0; // IDLE
     }
 
-    function withdraw(address receiver_, int amount_) {
+    function withdraw(address receiver_, int amount_) public {
         require(state == 0); // IDLE
-        require(amount_ <= balance);
+        require(amount_ <= address(this).balance);
         require(msg.sender == owner);
 
         request_time = block.number;
         amount = amount_;
         receiver = receiver_;
-        state = 1 // REQ
+        state = 1; // REQ
     }
 
-    function finalize() {
+    function finalize() public {
         require(state == 1); // REQ
         require(block.number >= request_time + wait_time);
         require(msg.sender == owner);
 
         state = 0; // IDLE	
-        receiver.transfer(amount - 1)
+        receiver.transfer(amount - 1);
     }
 
-    function cancel() {
+    function cancel() public {
         require(state == 1); // REQ
         require(msg.sender == recovery);
-        state = 0 // IDLE
+        state = 0; // IDLE
     }
 }

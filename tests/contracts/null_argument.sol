@@ -6,13 +6,13 @@ contract C {
     address owner;
 
     constructor() {
-        owner = msg.sender
+        owner = msg.sender;
     }
 
-    function setOwner(address a, int k) {
+    function setOwner(address a, int k) public {
         require(msg.sender == owner);
         require(k * k == 8281);
-        owner = a
+        owner = a;
     }
 }
 

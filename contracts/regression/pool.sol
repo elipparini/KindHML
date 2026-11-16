@@ -9,19 +9,19 @@ contract Pool {
     int total;
 
     constructor () {
-        total = 0
+        total = 0;
     }
 
-    function put(int x) {
+    function put(int x) public {
         require(x > 0);
         deposit[msg.sender] = deposit[msg.sender] + x;
-        total = total + x
+        total = total + x;
     }
 
-    function take() {
+    function take() public {
         require(deposit[msg.sender] > 0);
         total = total - deposit[msg.sender];
-        deposit[msg.sender] = 0
+        deposit[msg.sender] = 0;
     }
 }
 

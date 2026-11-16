@@ -10,39 +10,39 @@ contract Features {
 
     constructor(address w, uint u0) payable {
         who = w;
-        u = u0
+        u = u0;
     }
 
-    function nested(int a, int b) {
+    function nested(int a, int b) public {
         if (a > b) {
-            if (a > 2 * b) { x = a; flag = true } else { x = b }
+            if (a > 2 * b) { x = a; flag = true; } else { x = b; }
         } else {
             x = x + 1;
             u = u - 1;
-            seen[msg.sender] = true
+            seen[msg.sender] = true;
         }
     }
 
-    function divide(int d) {
+    function divide(int d) public {
         x = x / d;
-        u += x % 2
+        u += x % 2;
     }
 
-    function pay(address to, uint n) payable {
+    function pay(address to, uint n) public payable {
         require(seen[msg.sender] || msg.value > 0);
         credit[to] += n;
         next[msg.sender] = to;
-        if (credit[to] > 3) to.transfer(n)
+        if (credit[to] > 3) to.transfer(n);
     }
 
-    function refund() {
+    function refund() public {
         require(credit[msg.sender] > 0);
         credit[msg.sender] -= 1;
-        payable(msg.sender).transfer(1)
+        payable(msg.sender).transfer(1);
     }
 
-    function self() {
-        this.transfer(0)
+    function self() public {
+        address(this).transfer(0);
     }
 }
 

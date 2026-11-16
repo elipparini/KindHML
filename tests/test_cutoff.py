@@ -39,9 +39,9 @@ contract C {
     mapping (address => int) m;
     address owner;
     int x;
-    constructor (address o) { owner = o }
-    function f(address a, int k) { m[a] = k }
-    function g() { x = x + 1 }
+    constructor (address o) { owner = o; }
+    function f(address a, int k) public { m[a] = k; }
+    function g() public { x = x + 1; }
 }
 """
 
@@ -90,7 +90,7 @@ def test_idle_users_needed(text, needed):
 def test_idle_users_quantifier_in_a_term():
     """A quantifier inside a term of a modality may change its value when users are added, and
     so the transaction: a counterexample does not extend (audit of 2026-10-25)."""
-    source = SOURCE.replace("function g()", "function b(bool z) { x = 1 }\n    function g()")
+    source = SOURCE.replace("function g()", "function b(bool z) public { x = 1; }\n    function g()")
     program, _ = check(parse(source))
     f = check_property(program, S.Property("R", parse_expr(
         "<< null : C . b(forall a : address . m[a] >= 0) >> x == 0"))).formula
@@ -155,8 +155,8 @@ LEMMAS = """
 contract C {
     mapping (address => int) m;
     int t;
-    constructor () { t = 0 }
-    function put() { require(m[msg.sender] == 0); m[msg.sender] = 1; t = t + 1 }
+    constructor () { t = 0; }
+    function put() public { require(m[msg.sender] == 0); m[msg.sender] = 1; t = t + 1; }
 }
 property Small { t >= 0 }
 invariant Four {
@@ -192,7 +192,7 @@ def test_names_of_the_tool_are_reserved():
     premise: such names are rejected."""
     for name in ("_lemma_balances_nonnegative", "_gen_0"):
         with pytest.raises(KindHMLError, match="reserved"):
-            check(parse("contract C { int t; constructor () { t = 0 } }\n"
+            check(parse("contract C { int t; constructor () { t = 0; } }\n"
                         f"invariant {name} {{ t == 5 }}"))
 
 

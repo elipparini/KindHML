@@ -17,7 +17,7 @@ where callee(C, f), also used for the contract calls of C.f, is
 
 `initPay` is `Send(sender, C, value)` for a payable procedure and `require(value == 0)`
 otherwise; s' is s with `x = e` on a uint field preceded by `require(e >= 0)`,
-`to.transfer(n)` replaced by `Send(C, to, n)`, and each contract call `D.g(ē) $ e` replaced by
+`to.transfer(n)` replaced by `Send(C, to, n)`, and each contract call `D.g{value: e}(ē)` replaced by
 `Unfold(C, D, g, ē, e, callee(D, g))` (unfolding, A4: the call graph must be acyclic).
 The guard on the sender belongs to the transaction: in callee(D, g) unfolded in a procedure
 of C, the sender is the contract C.

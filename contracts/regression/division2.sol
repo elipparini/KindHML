@@ -5,17 +5,17 @@ contract Division {
 
     constructor(int initial_v1, int initial_v2) {
         v1 = initial_v1;
-        v2 = initial_v2
+        v2 = initial_v2;
     }
 
     
-    function divide(int c) {
+    function divide(int c) public {
         /*require(c>0);*/
-        v1 = v1  / v2
+        v1 = v1  / v2;
     }
 
-    function multiply(int d) {
-        v1 = v1 * v2 * d
+    function multiply(int d) public {
+        v1 = v1 * v2 * d;
     }
 }
 

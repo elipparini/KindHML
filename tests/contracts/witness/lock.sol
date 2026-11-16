@@ -9,12 +9,12 @@ contract C {
     constructor() {
     }
 
-    function lock(bool x) {
-        locked[msg.sender] = x
+    function lock(bool x) public {
+        locked[msg.sender] = x;
     }
 
-    function take(address x) {
-        require(!locked[x])
+    function take(address x) public {
+        require(!locked[x]);
     }
 }
 

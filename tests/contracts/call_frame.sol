@@ -7,21 +7,19 @@ contract Store {
     int paid;
     int seen;
 
-    function fund() payable {
-        skip
-    }
+    function fund() public payable {}
 
-    function save(address w, int p, int b) payable {
+    function save(address w, int p, int b) public payable {
         msg.sender.transfer(msg.value + 1);
         who = w;
         paid = p;
-        seen = b
+        seen = b;
     }
 }
 
 contract Caller {
-    function run() payable {
-        Store.save(msg.sender, msg.value, balance) $ 1
+    function run() public payable {
+        Store.save{value: 1}(msg.sender, msg.value, address(this).balance);
     }
 }
 

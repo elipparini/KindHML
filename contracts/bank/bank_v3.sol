@@ -8,25 +8,25 @@ contract Bank {
 
     constructor() {
         owner = msg.sender;
-        withdrawalAllowed = false
+        withdrawalAllowed = false;
     }
 
-    function deposit() payable {
+    function deposit() public payable {
         require(msg.value > 0);
-        funds[msg.sender] = funds[msg.sender] + msg.value
+        funds[msg.sender] = funds[msg.sender] + msg.value;
     }
 
-    function allow_withdraw() {
+    function allow_withdraw() public {
         require(msg.sender == owner);
-        withdrawalAllowed = true
+        withdrawalAllowed = true;
     }
 
-    function withdraw(int amount) {
+    function withdraw(int amount) public {
         require(amount > 0);
         require(amount <= funds[msg.sender]);
         require(withdrawalAllowed);
 
         funds[msg.sender] = funds[msg.sender] - amount;
-        msg.sender.transfer(amount)
+        msg.sender.transfer(amount);
     }
 }

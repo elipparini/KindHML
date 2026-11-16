@@ -12,12 +12,12 @@ contract C {
     constructor() {
     }
 
-    function setm(int x) {
-        m[msg.sender] = x
+    function setm(int x) public {
+        m[msg.sender] = x;
     }
 
-    function f(uint x) {
-        k = k + 1
+    function f(uint x) public {
+        k = k + 1;
     }
 }
 

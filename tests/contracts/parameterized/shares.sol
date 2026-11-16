@@ -9,19 +9,19 @@ contract Pool {
     int supply;
 
     constructor () {
-        supply = 0
+        supply = 0;
     }
 
-    function deposit(int x) {
+    function deposit(int x) public {
         require(x > 0);
         minted[msg.sender] += x;
-        supply += x
+        supply += x;
     }
 
-    function redeem(int x) {
+    function redeem(int x) public {
         require(x > 0 && minted[msg.sender] >= x);
         minted[msg.sender] -= x;
-        supply -= x
+        supply -= x;
     }
 }
 

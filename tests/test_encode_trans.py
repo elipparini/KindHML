@@ -16,8 +16,8 @@ from kindhml.typecheck import check
 CONTRACT = """
 contract C {
     int x; int y;
-    function f(bool e) { if (e) { x = 1; y = 2 } else { y = 3 } }
-    function g(int d) { x = 10 / d }
+    function f(bool e) public { if (e) { x = 1; y = 2; } else { y = 3; } }
+    function g(int d) public { x = 10 / d; }
 }
 """
 
@@ -62,7 +62,7 @@ def test_division_is_guarded():
 def test_real_division_is_guarded_and_typed():
     """Kind 2 does not mix int and real: the int k is converted, the guard compares with
     0.0, and the division of reals is `/` (`div` is the Euclidean division)."""
-    program, _ = check(parse("contract C { real r; function g(int k) { r = r / k } }"))
+    program, _ = check(parse("contract C { real r; function g(int k) public { r = r / k; } }"))
     enc = Encoder(System.make(program, 1))
     c = program.contracts[0]
     level = enc.levels(desugar.body(enc.system, c, c.proc("g").body), 0, L.Var("t"))[1]
@@ -78,7 +78,7 @@ def test_real_literals_rendered():
 
 
 def test_real_balances():
-    program, _ = check(parse("pragma balance real; contract C { function f() payable { } }"))
+    program, _ = check(parse("pragma balance real; contract C { function f() public payable { } }"))
     enc = Encoder(System.make(program, 1))
     assert dict(enc.state_fields())["balance"] == "Map_real"
     assert dict(enc.tx_fields())["value"] == "real"
@@ -86,8 +86,8 @@ def test_real_balances():
 
 def test_cyclic_calls_rejected_A4():
     program, _ = check(parse("""
-        contract A { function f() { B.g() } }
-        contract B { function g() { A.f() } }"""))
+        contract A { function f() public { B.g(); } }
+        contract B { function g() public { A.f(); } }"""))
     with pytest.raises(KindHMLError, match="cyclic contract calls"):
         Encoder(System.make(program, 1)).program()
 
@@ -95,8 +95,8 @@ def test_cyclic_calls_rejected_A4():
 def test_call_arguments_evaluated_at_call_point():
     """In the unfolded body, parameters denote terms over the level of the call."""
     program, _ = check(parse("""
-        contract A { function f() { B.g(balance) $ 1 } }
-        contract B { int x; function g(int b) payable { x = b } }"""))
+        contract A { function f() public { B.g{value: 1}(address(this).balance); } }
+        contract B { int x; function g(int b) public payable { x = b; } }"""))
     enc = Encoder(System.make(program, 1))
     a = program.contract("A")
     body = desugar.body(enc.system, a, a.proc("f").body)

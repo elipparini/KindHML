@@ -4,14 +4,14 @@ contract C {
     address owner;
 
     constructor(int initial_v) {
-        require(msg.sender != this); /* TODO remove */
+        require(msg.sender != address(this)); /* TODO remove */
         v = initial_v;
-        owner = msg.sender
+        owner = msg.sender;
     }
 
-    function add(int c) {
+    function add(int c) public {
         require(msg.sender == owner || c > 0); /* only owner can decrease */
-        v = v + c
+        v = v + c;
     }
 }
 

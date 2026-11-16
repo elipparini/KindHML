@@ -9,16 +9,16 @@ contract Vault {
    
     constructor ()  {
         owner = msg.sender;
-        state = 0 // IDLE
+        state = 0; // IDLE
     }
 
-    function withdraw() {
-        state = 1 // REQ
+    function withdraw() public {
+        state = 1; // REQ
     }
 
-    function finalize() {
+    function finalize() public {
         require(state == 1); // REQ
-        state = 0 // IDLE	
+        state = 0; // IDLE	
     }
 
 }

@@ -14,8 +14,8 @@ SOURCE = """
 pragma balance real;
 contract C {
     real r;
-    constructor(real r0) { require(r0 >= 1.0); r = r0 }
-    function set(real v) { require(v >= 1.0); r = v }
+    constructor(real r0) { require(r0 >= 1.0); r = r0; }
+    function set(real v) public { require(v >= 1.0); r = v; }
 }
 property Small { forall x : real . x > 0.0 -> x * 1000.0 > r }
 """

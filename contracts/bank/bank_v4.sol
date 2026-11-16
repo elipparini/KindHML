@@ -6,22 +6,22 @@ contract Bank {
     int total_funds;
 
     constructor() {
-        total_funds = 0
+        total_funds = 0;
     }
 
-    function deposit() payable {
+    function deposit() public payable {
         require(msg.value > 0);
         funds[msg.sender] = funds[msg.sender] + msg.value;
         total_funds = total_funds + msg.value;
-        require(total_funds <= 100)
+        require(total_funds <= 100);
     }
 
 
-    function withdraw(int amount) {
+    function withdraw(int amount) public {
         require(amount > 0);
         require(amount <= funds[msg.sender]);
         funds[msg.sender] = funds[msg.sender] - amount;
         total_funds = total_funds - msg.value;
-        msg.sender.transfer(amount)
+        msg.sender.transfer(amount);
     }
 }

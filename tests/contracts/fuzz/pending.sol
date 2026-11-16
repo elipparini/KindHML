@@ -5,12 +5,12 @@ contract C {
     int x;
 
     constructor() {
-        x = 0
+        x = 0;
     }
 
-    function inc(int v) {
+    function inc(int v) public {
         require(v > 0);
-        x += v
+        x += v;
     }
 }
 

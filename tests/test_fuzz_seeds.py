@@ -17,8 +17,8 @@ SOURCE = """
 pragma balance real;
 contract C {
     real r;
-    constructor(real r0) { require(r0 >= 1.0); r = r0 }
-    function set(real v) { require(v >= 1.0); r = v }
+    constructor(real r0) { require(r0 >= 1.0); r = r0; }
+    function set(real v) public { require(v >= 1.0); r = v; }
 }
 property Below { r < 3.0 }
 property Above { r > 2.0 }

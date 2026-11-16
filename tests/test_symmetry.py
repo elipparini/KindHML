@@ -24,7 +24,7 @@ SOURCE = """
 pragma balance real;
 contract C {
     mapping (address => real) m;
-    function set(real v) { m[msg.sender] = v }
+    function set(real v) public { m[msg.sender] = v; }
 }
 property Pairs { forall a : address . forall b : address . m[a] - m[b] <= m[a] - m[b] }
 property Either { (forall a : address . m[a] > 0.0) || (forall b : address . m[b] <= 0.0) }
@@ -79,9 +79,9 @@ contract C {
     mapping (address => real) m;
     bool f;
     address owner;
-    function own() { owner = msg.sender }
-    function set(real v) { m[msg.sender] = v }
-    function g(bool x) { f = x }
+    function own() public { owner = msg.sender; }
+    function set(real v) public { m[msg.sender] = v; }
+    function g(bool x) public { f = x; }
 }
 property P {
     << owner : C.g(forall b : address . (is_EOA(b) -> m[b] >= 0.0)) >>
@@ -130,7 +130,7 @@ MODAL = """
 pragma balance real;
 contract C {
     mapping (address => real) m;
-    function set(real v) { m[msg.sender] = v }
+    function set(real v) public { m[msg.sender] = v; }
 }
 property Own {
     forall a : address . is_EOA(a) -> << a : C.set(1.0) >> forall b : address . (b == a -> m[b] == 1.0)

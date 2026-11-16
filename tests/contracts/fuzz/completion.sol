@@ -9,15 +9,15 @@ contract C {
 
     constructor(int k0) {
         require(k0 > 1);
-        k = k0
+        k = k0;
     }
 
-    function scale() {
-        k = k * k
+    function scale() public {
+        k = k * k;
     }
 
-    function set(int v) {
-        x = v * k
+    function set(int v) public {
+        x = v * k;
     }
 }
 
