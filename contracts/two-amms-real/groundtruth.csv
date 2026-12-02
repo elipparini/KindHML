@@ -1,0 +1,10 @@
+contract,property,expected,note
+two_amms_real.sol,Wallets_nonnegative,true,
+two_amms_real.sol,Reserves1,true,
+two_amms_real.sol,Reserves2,true,
+two_amms_real.sol,Same_price,false,the pools are created with any reserves.
+two_amms_real.sol,Independence,true,
+two_amms_real.sol,Arbitrage,true,
+two_amms_real.sol,Arbitrage_exists,true,the amount of Arbitrage (or less).
+two_amms_real.sol,No_arbitrage,true,
+two_amms_real.sol,No_arbitrage_any_price,false,"when T1 is cheaper on AMM1, the strategy of Arbitrage gains."

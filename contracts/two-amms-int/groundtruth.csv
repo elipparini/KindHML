@@ -1,0 +1,10 @@
+contract,property,expected,note
+two_amms_int.sol,Wallets_nonnegative,true,
+two_amms_int.sol,Reserves1,true,
+two_amms_int.sol,Reserves2,true,
+two_amms_int.sol,Same_price,false,the pools are created with any reserves.
+two_amms_int.sol,Independence,true,
+two_amms_int.sol,Arbitrage,false,"rounding (e.g. AMM1 (1, 1), AMM2 (2, 1): the amount (1 * 2 - 1 * 1) / 4 is 0, and both swaps revert)."
+two_amms_int.sol,Arbitrage_exists,false,"rounding (e.g. AMM1 (1, 1), AMM2 (2, 1): every swap0 on AMM1 pays 0 tokens T1, and the sale of 0 reverts)."
+two_amms_int.sol,No_arbitrage,true,the swaps round down the amounts paid.
+two_amms_int.sol,No_arbitrage_any_price,false,"e.g. AMM1 (100, 100), AMM2 (200, 100): x = 25 buys 20 tokens T1, which sell for 33."

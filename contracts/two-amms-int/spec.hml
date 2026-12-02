@@ -1,0 +1,66 @@
+// ------------------------------------------------------------------ invariants
+// Each invariant names few contracts: Houdini guards a candidate by the construction of the
+// contracts it mentions.
+
+invariant Wallets_nonnegative {
+    forall u : address . Tokens.t0[u] >= 0 && Tokens.t1[u] >= 0
+}
+
+// The reserves of AMM1 are positive and held in Tokens (donations may exceed them).
+invariant Reserves1 {
+    AMM1.r0 > 0 && AMM1.r1 > 0 && Tokens.t0[AMM1] >= AMM1.r0 && Tokens.t1[AMM1] >= AMM1.r1
+}
+
+invariant Reserves2 {
+    AMM2.r0 > 0 && AMM2.r1 > 0 && Tokens.t0[AMM2] >= AMM2.r0 && Tokens.t1[AMM2] >= AMM2.r1
+}
+
+// The pools are independent: their prices may differ (e.g. created with other reserves).
+invariant Same_price {
+    AMM1.r0 * AMM2.r1 == AMM2.r0 * AMM1.r1
+}
+
+// ------------------------------------------------------------------ properties
+// A call of AMM1 does not change the reserves of AMM2.
+property Independence {
+    forall a : address . forall f : method . forall args : calldataargs .
+    << a : AMM1.f(args) >> (AMM2.r0 == old(AMM2.r0) && AMM2.r1 == old(AMM2.r1))
+}
+
+// Arbitrage, with an explicit strategy. If T1 is cheaper on AMM1, a buys T1 on AMM1 with x
+// tokens T0 and sells all of them on AMM2: it gains T0 iff
+// 0 < x < (AMM1.r1 * AMM2.r0 - AMM2.r1 * AMM1.r0) / (AMM1.r1 + AMM2.r1); here x is half that bound.
+property Arbitrage {
+    forall a : address .
+    (is_EOA(a) && AMM1.r0 * AMM2.r1 < AMM2.r0 * AMM1.r1
+     && 2 * (AMM1.r1 + AMM2.r1) * Tokens.t0[a] >= AMM1.r1 * AMM2.r0 - AMM2.r1 * AMM1.r0) ->
+    << a : AMM1.swap0((AMM1.r1 * AMM2.r0 - AMM2.r1 * AMM1.r0) / (2 * (AMM1.r1 + AMM2.r1)), 0) >>
+    << a : AMM2.swap1(AMM1.out1, 0) >>
+        (Tokens.t0[a] > old(old(Tokens.t0[a])) && Tokens.t1[a] == old(old(Tokens.t1[a])))
+}
+
+// Arbitrage: if T1 is cheaper on AMM1, some amount bought there and sold on AMM2 gains T0.
+property Arbitrage_exists {
+    forall a : address .
+    (is_EOA(a) && AMM1.r0 * AMM2.r1 < AMM2.r0 * AMM1.r1 && Tokens.t0[a] > 0) ->
+    exists x : int .
+    << a : AMM1.swap0(x, 0) >> << a : AMM2.swap1(AMM1.out1, 0) >>
+        (Tokens.t0[a] > old(old(Tokens.t0[a])) && Tokens.t1[a] == old(old(Tokens.t1[a])))
+}
+
+// If T1 is not cheaper on AMM1, no purchase on AMM1 followed by a sale on AMM2 gains: a cannot
+// end with more T0 and at least as many T1.
+property No_arbitrage {
+    forall a : address . forall x : int . forall y : int .
+    (AMM1.r0 * AMM2.r1 >= AMM2.r0 * AMM1.r1) ->
+    << a : AMM1.swap0(x, 0) >> << a : AMM2.swap1(y, 0) >>
+        !(Tokens.t0[a] > old(old(Tokens.t0[a])) && Tokens.t1[a] >= old(old(Tokens.t1[a])))
+}
+
+// The same without the condition on the prices. False: when T1 is cheaper on AMM1, the
+// strategy of Arbitrage gains.
+property No_arbitrage_any_price {
+    forall a : address . forall x : int . forall y : int .
+    << a : AMM1.swap0(x, 0) >> << a : AMM2.swap1(y, 0) >>
+        !(Tokens.t0[a] > old(old(Tokens.t0[a])) && Tokens.t1[a] >= old(old(Tokens.t1[a])))
+}

@@ -48,6 +48,7 @@ tasks of the family.
 | `amm-int`, `amm-simple-int` | the same, with integer amounts | divisions round down |
 | `lending-real`, `lending-simple-real` | lending protocol | real amounts |
 | `lending-int`, `lending-simple-int` | the same, with integer amounts | fixed point in `lending-int` |
+| `two-amms-real`, `two-amms-int` | two AMMs of `amm-simple` on a shared token contract (three contracts) | arbitrage between the pools |
 | `bank`, `vault`, `price-bet` | small contracts | |
 
 A variant whose properties must be stated differently (e.g. with other types, as the
