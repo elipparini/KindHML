@@ -54,19 +54,52 @@ class Checks:
         lemmas = [(n, (lambda st, e=e: self.fenc.inliner.run(e, {"s": st})))
                   for n, e in self.enc.lemmas()]
         # an invariant, like a property, is required in the states where all contracts are
-        # constructed: (∧_C constructed_C) → Φ(I)
-        mine = [(r.name, (lambda st, r=r: self.fenc.prop(r, st)))
+        # constructed; a candidate is guarded by the contracts whose fields it mentions,
+        # (∧_{C ∈ guard_contracts(I)} constructed_C) → Φ(I), which implies it (`guard_contracts`)
+        mine = [(r.name, (lambda st, r=r: self.fenc.prop(
+                    r, st, contracts=self.guard_contracts(r.formula))))
                 for r in program.properties if r.invariant]
         # the built-in lemmas hold in every system (DESIGN.md, "Lemmas"): assumed, not checked
         self.axioms: List[str] = [n for n, _ in lemmas]
         self.candidates: Dict[str, StateFormula] = dict(lemmas + mine)
         self._declarations: Optional[Declarations] = None     # for `direct_queries`
 
+    def guard_contracts(self, formula: S.Expr) -> Tuple[str, ...]:
+        """The contracts whose construction guards a candidate: those whose fields occur in it
+        (all the contracts if none does; with one contract, always that one). The guarded
+        candidate implies the invariant, which is required where all the contracts are
+        constructed, and it still holds in the initial states (no contract is constructed).
+        With the guard on all the contracts, the step of the last constructor starts from a
+        state where the candidates say nothing about the contracts already constructed: on
+        lending-amm (three contracts), Houdini dropped even `Tokens.t0[u] >= 0` (2026-11-28)."""
+        used = _field_contracts(formula)
+        names = tuple(c.name for c in self.enc.system.contracts if c.name in used)
+        return names or tuple(c.name for c in self.enc.system.contracts)
+
+    def construction_order(self) -> List[Tuple[str, str]]:
+        """The pairs (C, D), C != D, such that every constructor call of C that succeeds calls
+        a procedure of D (in its body or, unfolded, in the procedures it calls), outside the
+        branches of a conditional that may avoid it. Such a call requires constructed_D, and
+        a contract cannot call a constructor, so constructed_C → constructed_D holds in every
+        reachable state."""
+        program = self.enc.system.program
+        out = []
+        for c in self.enc.system.contracts:
+            ctor = c.proc(S.CONSTRUCTOR)
+            if ctor is None:
+                continue
+            called = _must_call(program, ctor.body, ((c.name, ctor.name),))
+            out += [(c.name, d.name) for d in self.enc.system.contracts
+                    if d.name != c.name and d.name in called]
+        return out
+
     def defaults(self, st: L.LExpr) -> L.LExpr:
         """Before C is constructed, the fields of C have their default values: they are
         assigned only by the procedures of C, which require constructed_C, except the
         constructor. Holds in every system; assumed in the step of the invariants, where it
-        gives the state from which the constructor starts."""
+        gives the state from which the constructor starts. With several contracts, also the
+        order of construction (`construction_order`): without it, the step of a constructor
+        starts from states where a contract that calls it is already constructed."""
         system = self.enc.system
         return L.conj([L.op("=>", L.neg(L.proj(st, constructed_var(c.name))),
                             L.conj([eq(L.proj(st, field_var(c.name, f.name)),
@@ -74,7 +107,9 @@ class Checks:
                                    + [eq(L.proj(st, ghost_var(k)), zero(t))
                                       for k, t in self.enc.ghosts.items()
                                       if k != BALANCE and k[0] == c.name]))
-                       for c in system.contracts if c.fields])
+                       for c in system.contracts if c.fields]
+                      + [L.op("=>", L.proj(st, constructed_var(c)), L.proj(st, constructed_var(d)))
+                         for c, d in self.construction_order()])
 
     def sum_axioms(self, names: List[str], st: L.LExpr) -> L.LExpr:
         """Parameterized mode, where sum(m) is a free state variable σ in a free state: for
@@ -157,11 +192,7 @@ class Checks:
     def step_count(self, names: List[str], c: S.Contract, p: S.Procedure) -> int:
         """k of the step of Houdini for procedure p with the candidates `names`
         (`step_conj_checks`): its cutoff is max(1, k). Raises OutOfFragment."""
-        conj: S.Expr = S.BoolLit(True)
-        for n in names:
-            if n not in self.axioms:
-                conj = S.BinOp("&&", conj, self.program.prop(n).formula)
-        after = self._after(c, p, self._guard(conj))
+        after = self._after(c, p, self._guarded(names))
         return self._premise_count(names) + Scanner(self.enc.system).skolems(after, True)
 
     def property_count(self, premises: List[str], prop: S.Property,
@@ -223,9 +254,7 @@ class Checks:
         into every property: on the lending protocol, 71 candidates were not decided in
         64 s; as one conjunction, each procedure takes 1-6 s. With `only`, for that
         procedure only."""
-        conj: S.Expr = S.BoolLit(True)
-        for n in names:
-            conj = S.BinOp("&&", conj, self.program.prop(n).formula)
+        guarded = self._guarded(names)
         s = L.Var("s")
         premise = L.conj([self._conj(self.axioms + names, s), self.defaults(s),
                           self.sum_axioms(self.axioms + names, s)])
@@ -233,7 +262,7 @@ class Checks:
         for c, p in self.enc.system.methods:
             if only is not None and (c.name, p.name) != (only[0].name, only[1].name):
                 continue
-            after = self.fenc.state_formula(self._after(c, p, self._guard(conj)), s,
+            after = self.fenc.state_formula(self._after(c, p, guarded), s,
                                             symmetric=SYMMETRY)
             node = L.Function("main", [("s", ST)], [],
                               properties=[("step", L.op("=>", premise, after))],
@@ -281,9 +310,11 @@ class Checks:
         for sender, values in product(system.addresses, product(*choices)):
             args = {x.name: v for x, v in zip(p.params, values)}
             post = interp.step(st, Tx(sender, c.name, (c.name, p.name), args, **tx))
-            if not all(post.constructed.values()):
-                continue
             for n in names:
+                # a candidate is required where its contracts are constructed
+                guard = self.guard_contracts(self.program.prop(n).formula)
+                if not all(post.constructed[d] for d in guard):
+                    continue
                 try:
                     if not ev.holds(self.program.prop(n).formula, [post]):
                         out.add(n)
@@ -291,11 +322,38 @@ class Checks:
                     pass
         return out
 
-    def _guard(self, formula: S.Expr) -> S.Expr:
+    def _guard(self, formula: S.Expr, contracts: Optional[Sequence[str]] = None) -> S.Expr:
+        """(∧_C constructed_C) → formula, for the `contracts` (default: all)."""
         constructed: S.Expr = S.BoolLit(True)
         for c in self.enc.system.contracts:
-            constructed = S.BinOp("&&", constructed, S.Constructed(c.name))
+            if contracts is None or c.name in contracts:
+                constructed = S.BinOp("&&", constructed, S.Constructed(c.name))
         return S.BinOp("->", constructed, formula)
+
+    def _guarded(self, names: List[str]) -> S.Expr:
+        """The candidates `names` (axioms excluded), each under the guard of its contracts
+        (`guard_contracts`): the conjunction of each group of candidates with the same guard,
+        under that guard. With a single group guarded by all the contracts (always so with one
+        contract), the conjunction under one guard, as before the guards per contract."""
+        groups: Dict[Tuple[str, ...], List[S.Expr]] = {}
+        for n in names:
+            if n not in self.axioms:
+                f = self.program.prop(n).formula
+                groups.setdefault(self.guard_contracts(f), []).append(f)
+
+        def conj(fs: List[S.Expr]) -> S.Expr:
+            out: S.Expr = S.BoolLit(True)
+            for f in fs:
+                out = S.BinOp("&&", out, f)
+            return out
+
+        everything = tuple(c.name for c in self.enc.system.contracts)
+        if not groups or list(groups) == [everything]:
+            return self._guard(conj(groups.get(everything, [])))
+        out: S.Expr = S.BoolLit(True)
+        for guard, fs in groups.items():
+            out = S.BinOp("&&", out, self._guard(conj(fs), guard))
+        return out
 
     def step_check(self, names: List[str],
                    only: Optional[Tuple[S.Contract, S.Procedure]] = None
@@ -318,7 +376,8 @@ class Checks:
                 continue
             for n in names:
                 prop = f"step_{n}__{c.name}_{p.name}"
-                guarded = self._guard(self.program.prop(n).formula)
+                formula = self.program.prop(n).formula
+                guarded = self._guard(formula, self.guard_contracts(formula))
                 after = self.fenc.state_formula(self._after(c, p, guarded), s,
                                                 symmetric=SYMMETRY)
                 props.append((prop, L.op("=>", premise, after)))
@@ -461,6 +520,37 @@ class Checks:
         main.properties = [("unreachable", L.neg(L.conj(
             [eq(_path(p), v) for p, v in sorted(state.items())])))]
         return prog.render()
+
+
+def _field_contracts(e: S.Expr) -> set:
+    """The contracts whose fields occur in the resolved formula e."""
+    out, todo = set(), [e]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, S.Field):
+            out.add(x.contract)
+        for name in getattr(x, "__dataclass_fields__", ()):
+            v = getattr(x, name)
+            todo += [y for y in (v if isinstance(v, tuple) else (v,)) if isinstance(y, S.Expr)]
+    return out
+
+
+def _must_call(program: S.Program, s: S.Stmt, stack: Tuple[Tuple[str, str], ...]) -> set:
+    """The contracts called by every execution of the statement s that does not revert: the
+    calls of a sequence, those of both branches of a conditional, and, for a call, the callee
+    and the contracts its procedure must call (`stack`: the procedures being visited)."""
+    if isinstance(s, S.Seq):
+        return set().union(*(_must_call(program, x, stack) for x in s.stmts))
+    if isinstance(s, S.If):
+        return _must_call(program, s.then, stack) & _must_call(program, s.orelse, stack)
+    if isinstance(s, S.Call) and isinstance(s.callee, S.ContractAddr):
+        d = s.callee.contract
+        target = program.contract(d)
+        g = target.proc(s.proc) if target is not None else None
+        if g is None or (d, g.name) in stack:
+            return {d}
+        return {d} | _must_call(program, g.body, stack + ((d, g.name),))
+    return set()
 
 
 def hoist(e: L.LExpr, inputs: List[Tuple[str, str]]) -> L.LExpr:

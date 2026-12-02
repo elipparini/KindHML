@@ -1,6 +1,12 @@
 import os
 import sys
 
+# Formulas and Lustre terms are traversed recursively, a few Python frames per level. With three
+# contracts, the conjunction of the Houdini candidates had 320 levels (lending-amm, 2026-11-28),
+# beyond the default limit of 1000 frames: every check raised RecursionError. The forked workers
+# inherit the limit.
+sys.setrecursionlimit(max(sys.getrecursionlimit(), 10000))
+
 
 def fix_hash_seed():
     """Runs this program again with PYTHONHASHSEED=0, unless it is already set so: the order of

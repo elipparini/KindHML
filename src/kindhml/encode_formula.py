@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import desugar
 from . import lustre as L
@@ -132,12 +132,15 @@ class FormulaEncoder:
     # ------------------------------------------------------------ properties
 
     def prop(self, r: S.Property, state: L.LExpr = L.Var("s"),
-             symmetric: bool = False) -> L.LExpr:
+             symmetric: bool = False, contracts: Optional[Sequence[str]] = None) -> L.LExpr:
         """(∧_C constructed_C) → Φ(φ): φ is required in the states where all contracts are
         constructed (DESIGN.md, Sect. 4). With `symmetric`, reduced by symmetry (`_reduced`):
-        only for the conclusion of a check on free states whose premises name no user."""
+        only for the conclusion of a check on free states whose premises name no user. With
+        `contracts`, the guard is on those contracts only (the candidate invariants,
+        `Checks.guard_contracts`)."""
         self._fresh = 0
-        constructed = L.conj([L.proj(state, constructed_var(c.name)) for c in self.system.contracts])
+        constructed = L.conj([L.proj(state, constructed_var(c.name)) for c in self.system.contracts
+                              if contracts is None or c.name in contracts])
         prop = L.op("=>", constructed, self._top(r.formula, Node(state), symmetric))
         if self.mode in ("levels", "inline"):
             prop = self.inliner.run(prop, {})     # inline helpers and simplify

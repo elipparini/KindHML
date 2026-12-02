@@ -258,7 +258,16 @@ constructed. The candidates are the declared invariants and the generated ones (
 Built-in facts, true in every system, are assumed without checks: balances are
 nonnegative; the fields of an unconstructed contract have their default values (only the
 procedures of a contract assign its fields, and all but the constructor require it to be
-constructed). The largest inductive subset C is found by Houdini (Flanagan, Leino 2001):
+constructed); with several contracts, the order of construction: if every constructor call of
+C that succeeds calls a procedure of D, then constructed_C → constructed_D (the call requires
+constructed_D, and no contract calls a constructor). A candidate I is guarded by the
+construction of the contracts whose fields it mentions (all of them if none),
+`(∧_{C ∈ cs(I)} constructed_C) → I`, which implies the invariant and holds in the initial
+states. With the guard on all the contracts, the step of the last constructor starts from a
+state where the candidates say nothing about the contracts already constructed: on a lending
+protocol with an AMM as price oracle (three contracts), Houdini proved none of them, not even
+the nonnegativity of the wallets (2026-11-28). With one contract, the queries are unchanged.
+The largest inductive subset C is found by Houdini (Flanagan, Leino 2001):
 * initiation is trivial (no contract is constructed in the initial states);
 * the step, for each procedure f (constructors included), is one query on free values,
   without the transition system: `C(s) ⇒ Φ(∀a, x̄, v. ⟨a : C.f(x̄) $ v⟩ (constructed → ∧C))(s)`,
