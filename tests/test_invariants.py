@@ -305,6 +305,23 @@ def test_first_houdini_pass_runs():
     assert invs._done or invs.dropped
 
 
+def test_houdini_drops_undecided_candidates_of_the_file_later(monkeypatch):
+    """Steps that no solver decides (faked): a pass of less than DECLARED_STUCK_AFTER seconds
+    keeps the candidates of the file, a longer one drops them as undecided, and Houdini then
+    ends with the lemmas only (before 2026-12-03 it never ended)."""
+    monkeypatch.setattr(V, "_free_run_cex", lambda *a, **k: ("unknown", None, "z3", False))
+    monkeypatch.setattr(V, "_free_run_all", lambda *a, **k: ({}, False))
+    program, _ = V.load(POOL)
+    invs = V._entry({}, program, 2, V.DEFAULT_MODE, V.DEFAULT_EXPAND, False, True)
+    declared = list(invs.candidates)
+    assert declared and not invs.generated
+    invs.attempt(V.DECLARED_STUCK_AFTER / 2)
+    assert invs.proved is None and invs.candidates == declared and not invs.dropped
+    invs.attempt(2 * V.DECLARED_STUCK_AFTER)
+    assert invs.proved == list(invs.checks.axioms), invs.proved
+    assert invs.dropped == {n: "undecided" for n in declared}
+
+
 @pytest.mark.kind2
 @pytest.mark.skipif(not HAVE_KIND2, reason="Kind 2 not available")
 def test_portfolio_on_the_swap_pool():

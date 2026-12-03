@@ -128,3 +128,25 @@ def test_the_invariant_phase_only_with_its_option(tmp_path):
     first = out.splitlines()[0]
     assert "invariants:" in first, out
     assert "Small: invalid" in out and "Nonnegative: valid" in out, out
+
+
+EARLY = os.path.join(ROOT, "tests", "contracts", "houdini", "early.sol")
+
+
+@pytest.mark.kind2
+@pytest.mark.skipif(not HAVE_KIND2, reason="Kind 2 not available")
+def test_a_proof_without_invariants_does_not_wait_for_houdini(monkeypatch):
+    """Houdini never ends (each pass takes its whole budget) and Kind 2 on the transition
+    system decides nothing: Diff, true on every state, is proved on a free state without
+    invariants in the first rounds (before 2026-12-03 the proof task waited for Houdini), in
+    one process and with two cores; Nonnegative, which needs an invariant, stays undecided."""
+    monkeypatch.setattr(V._Invariants, "attempt", lambda self, budget: time.sleep(budget))
+    _no_kind2(monkeypatch)
+    program, _ = V.load(EARLY)
+    for cores in (None, 2):
+        start = time.time()
+        o = V.verify(program, program.prop("Diff"), 1, 120, users_mode="exact", cores=cores)
+        assert (o.status, o.method) == ("valid", "invariants"), o.describe()
+        assert time.time() - start < 10 * V.FIRST_BUDGET, (cores, time.time() - start)
+    o = V.verify(program, program.prop("Nonnegative"), 1, 20, users_mode="exact")
+    assert o.status == "unknown", o.describe()

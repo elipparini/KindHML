@@ -285,7 +285,9 @@ The largest inductive subset C is found by Houdini (Flanagan, Leino 2001):
   (slower: the inlined call is copied into every property; on the lending protocol, 71
   candidates were not decided in 64 s that way, while each conjunction takes 1-6 s);
 * the candidates refuted in a pass are dropped together, and the steps are checked again;
-  generated candidates still undecided after 16 s are dropped too (declared ones wait).
+  generated candidates still undecided after 16 s are dropped too, declared ones after 128 s
+  (`DECLARED_STUCK_AFTER`): until 2026-12-03 they waited forever, so that a declared
+  candidate whose step no solver decides kept Houdini from ending.
 
 Houdini is one of the tasks of the checks (the task `invariants` of `_rounds`, in the lane
 of the proofs), with the fuzzer and Kind 2 (2026-11-09): each side runs the Houdini of its
@@ -297,6 +299,16 @@ property that the fuzzer refutes at once waited for it (lending_int_v3 `Borrow_s
 after a phase of 501 s). The phase had come when the time limit of a property was 60 s: within
 the rounds of each property, Houdini did not finish on the lending protocol within 11
 properties of 60 s, while alone it took about 110 s.
+
+The proof task does not wait for Houdini (2026-12-03): while Houdini runs, it checks the
+property on free states with the lemmas as the only premises (`early_proof`; fewer premises are
+always sound), and once Houdini has ended, again with its invariants. A counterexample under
+the lemmas only may be unreachable: it ends that attempt and gives no target to the search.
+Until then, the proof task waited for Houdini, and only Kind 2 on the transition system ran
+meanwhile; on lending-amm (run r3: 2 cores, 4 sides per row), Houdini did not end within the
+3600 s of a row and no row was decided, while 8 rows that need no invariant had been proved
+when Houdini still ended quickly by dropping every candidate; with the change, 12 of the 28
+rows were proved (run r4).
 
 The properties of a file share their Houdinis (`context`): a worker publishes the progress of
 its Houdini after each pass that goes further (`_houdini_pass`: dropped candidates, procedures

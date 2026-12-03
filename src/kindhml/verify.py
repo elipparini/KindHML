@@ -252,6 +252,9 @@ KIND2_LARGE = 4_000_000             # characters: a large program of Kind 2 (`_r
 KIND2_SHARE = 4                     # without a time limit, Kind 2 gets 4 budgets per round
 INVGEN_SECONDS = 2.0                # random testing that filters the generated invariants
 STUCK_AFTER = 16.0                  # Houdini drops generated candidates undecided after this
+# and the candidates of the file after this: otherwise a step that no solver decides keeps
+# Houdini from ending
+DECLARED_STUCK_AFTER = 8 * STUCK_AFTER
 STORED = "houdini progress"         # context[(STORED, key)]: a Houdini of another process
 LIGHT_ENGINES = ["--enable", "BMC", "--enable", "IND"]
 FREE_SOLVERS = ("z3", "cvc5")       # z3 first: nlsat for nonlinear real queries
@@ -1336,6 +1339,9 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
     premises: List[List[str]] = []
     witnesses: List[list] = []          # the maps of the witness premises of each premise set
     attempts: Optional[List[tuple]] = None
+    # while Houdini runs: (premise sets, witness maps, attempts) on the lemmas only, without
+    # its invariants (`early_proof`); None until made
+    early: Optional[Tuple[List[List[str]], List[list], List[tuple]]] = None
     # the programs of the attempts, made once: with existentials over methods, each took 3-11 s,
     # twice per round (lending-simple-real Liquidation_attack_any, 2026-10-25)
     programs: Dict[tuple, Tuple[str, List[str]]] = {}
@@ -1400,6 +1406,65 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
         has sent them (the run then stops; the next one has them)."""
         return any(invs.key in f.get("proved", {}) for f in lane.peek())
 
+    def attempts_on(prem: List[List[str]]) -> Tuple[List[list], List[tuple]]:
+        """The witness maps of each premise set of `prem` and the attempts of the proof task on
+        them: (premise set, split, witness premises, by z3 directly). With an existential over
+        numbers, z3 directly first, split into cases (`_direct_check`); in parameterized
+        mode, the witness premises of the sums of the check, if their users fit in the cutoff
+        of the side, so that the proof holds from it on."""
+        wits = [invs.checks.witness_maps(p, prop) if ghost else [] for p in prem]
+        forms = ([(True, True)] if numeric else []) + [(False, False), (True, False)]
+        return wits, [(i, split, w, d) for w in (False, True)
+                      for i in range(len(prem)) for split, d in forms
+                      if not w or (wits[i] and users >= max(
+                          1, invs.checks.property_count(prem[i], prop, wits[i])))]
+
+    def early_proof(b: float) -> Optional[Outcome]:
+        """The proof task while Houdini runs: the attempts on the premise sets of the lemmas
+        only (fewer premises are always sound), each within `b` seconds; a proof, or None. A
+        counterexample here may be unreachable, as the invariants of Houdini are missing: it
+        only ends its attempt (and those with fewer premises), and gives no target to the
+        search. Once Houdini has ended, the proof task starts again with its invariants."""
+        nonlocal early
+        if early is None:
+            prem = invs.checks.premises(prop, list(invs.checks.axioms))
+            early = (prem, *attempts_on(prem))
+        prem, wits, todo = early
+        for a in list(todo):
+            if a not in todo:
+                continue
+            i, split, w, d = a
+            left = None if deadline is None else deadline - time.time()
+            if left is not None and left <= 1:
+                break
+            ws = wits[i] if w else []
+            u = (max(1, invs.checks.property_count(prem[i], prop, ws)) if ghost else users)
+            key = ("early", u, i, w)
+            if not d and direct_cases.get(key) is not None:
+                todo.remove(a)              # z3 directly checks these premises
+                continue
+            if d:
+                b3 = 3 * b if left is None else min(3 * b, left)
+                status, _, s, _ = _direct_check(invs.checks_for(u), prop, prem[i], ws, b3,
+                                                direct_cases, key)
+                if status == "inapplicable":
+                    todo.remove(a)
+                    continue
+            else:
+                if ("early", u, i, split, w) not in programs:
+                    programs["early", u, i, split, w] = invs.checks_for(u).property_check(
+                        prop, prem[i], split, ws)
+                lus, names = programs["early", u, i, split, w]
+                status, _, s = _free_run(lus, names, b if left is None else min(b, left),
+                                         free_solvers)
+            if status == "valid":
+                return scoped(_valid(prop, "invariants", time.time() - start, s),
+                              max(invs._proved_users([]), u), u)
+            if status == "invalid":
+                strongest = i == len(prem) - 1
+                todo[:] = [x for x in todo if x[2] != w or not (strongest or x[0] == i)]
+        return None
+
     def lane_done() -> bool:
         """Whether no task of the lane can decide any more."""
         houdini, proofs = invs.proved is not None, invs.proved is not None and not proof_open
@@ -1440,7 +1505,8 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 if prop.invariant and prop.name in invs.proved:
                     return scoped(_valid(prop, "inductive", time.time() - start), invs.users)
                 continue
-            if task == "proof" and (invs.proved is None or not proof_open):
+            if task == "proof" and (not proof_open if invs.proved is not None
+                                    else early is not None and not early[2]):
                 continue
             if task == "reach" and not (target and searching):
                 continue
@@ -1493,26 +1559,22 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 _houdini_pass(invs, b, lane.publish if lane is not None else side.publish)
                 if invs.proved is not None and prop.invariant and prop.name in invs.proved:
                     return scoped(_valid(prop, "inductive", time.time() - start), invs.users)
+            elif task == "proof" and invs.proved is None:
+                # Houdini has not ended: the attempts without its invariants. Before
+                # 2026-12-03 the proof task waited for Houdini; on lending-amm (three
+                # contracts; run r3, 2 cores), Houdini did not end within the 3600 s of a
+                # row, and no row was decided
+                o = early_proof(b)
+                if o is not None:
+                    return o
             elif task == "proof":
                 # forms to try: for each premise, from the smallest, the property as one
                 # Kind 2 property
                 # and split into cases; a counterexample under the last premise (the
-                # strongest) is the state searched for by "reach". Parameterized mode: then
-                # the same with the witness premises of the sums of the check, if their users
-                # fit in the cutoff of the side, so that the proof holds from it on
+                # strongest) is the state searched for by "reach" (`attempts_on`)
                 if attempts is None:
                     premises = invs.checks.premises(prop, invs.assumed())
-                    witnesses = [invs.checks.witness_maps(p, prop) if ghost else []
-                                 for p in premises]
-                    # (premises, split, witness premises, by z3 directly): with an existential
-                    # over numbers, z3 directly first, split into cases (`_direct_check`)
-                    forms = ([(True, True)] if numeric else []) + [(False, False),
-                                                                   (True, False)]
-                    attempts = [(i, split, w, d) for w in (False, True)
-                                for i in range(len(premises)) for split, d in forms
-                                if not w or (witnesses[i] and users >= max(
-                                    1, invs.checks.property_count(premises[i], prop,
-                                                                  witnesses[i])))]
+                    witnesses, attempts = attempts_on(premises)
                 for a in list(attempts):
                     if a not in attempts:
                         continue
@@ -2335,8 +2397,10 @@ class _Invariants:
         * invalid: the candidates false after the call of its counterexample are refuted;
         * otherwise, or if the counterexample identifies none, the step is checked with one
           property per candidate (`step_check`): the refuted ones are refuted, and generated
-          candidates still undecided after at least STUCK_AFTER seconds are dropped
-          (generated candidates are best effort; those of the user wait for more time).
+          candidates still undecided after at least STUCK_AFTER seconds are dropped, and
+          so are those of the file after DECLARED_STUCK_AFTER seconds (generated candidates
+          are best effort; those of the user wait for more time, but not forever, so that
+          Houdini ends).
         The candidates refuted in a pass are dropped together (a candidate not inductive
         relative to the current candidates is not inductive relative to fewer), and the
         procedures are checked again; `proved` (with the axioms) is set when all are done."""
@@ -2387,8 +2451,9 @@ class _Invariants:
                     break
                 if given >= STUCK_AFTER:
                     refuted.update({n: "undecided" for q, n in about.items()
-                                    if q not in decided and n in self.generated
-                                    and n not in refuted})
+                                    if q not in decided and n not in refuted
+                                    and (n in self.generated
+                                         or given >= DECLARED_STUCK_AFTER)})
             if killed and not refuted:
                 return
             if refuted:
