@@ -52,6 +52,7 @@ from kindhml import cpu                              # noqa: E402
 from kindhml import fix_hash_seed                    # noqa: E402
 from kindhml import kind2                            # noqa: E402
 from kindhml import smt_trace                        # noqa: E402
+from kindhml import solvers                          # noqa: E402
 from kindhml import verify as V                     # noqa: E402
 from kindhml.colors import PLAIN, palette           # noqa: E402
 from kindhml.errors import KindHMLError             # noqa: E402
@@ -107,6 +108,10 @@ def write_info(path: str, args):
         + f" ({kind2.find_cvc5()}; cvc5-mbqi: "
         + ("MBQI alone, through the wrapper)" if kind2.cvc5_mbqi() else "Kind 2's options)"),
         "options: " + ", ".join(f"{k}={v}" for k, v in sorted(vars(args).items())),
+        *solvers.describe(),            # the solvers of the run and their strategy
+        # the experiment knobs (e.g. KINDHML_INT_WITNESS_SOLVERS, KINDHML_CALL_LOG)
+        "environment: " + ", ".join(f"{k}={v}" for k, v in sorted(os.environ.items())
+                                    if k.startswith("KINDHML_")),
     ]
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
@@ -300,7 +305,13 @@ def main():
     ap.add_argument("--parameterized", dest="users_mode", action="store_const",
                     const="parameterized", help="the same as --users_mode parameterized")
     ap.add_argument("--mode", default=V.DEFAULT_MODE)
-    ap.add_argument("--solver", default="auto")
+    ap.add_argument("--solver", default="auto",
+                    help="the solver of Kind 2's search (default auto: from --solvers)")
+    ap.add_argument("--solvers", default=None, metavar="S1,S2,...",
+                    help="the SMT solvers of the checks (default: the known ones installed;"
+                         " src/kindhml/solvers.py)")
+    ap.add_argument("--solver_command", action="append", default=[], metavar="NAME=COMMAND",
+                    help="defines a solver, as in src/kindHML.py (repeatable)")
     ap.add_argument("--expand", default=",".join(V.DEFAULT_EXPAND))
     ap.add_argument("--properties", default="",
                     help="comma-separated property names to run (default all)")
@@ -342,8 +353,8 @@ def main():
                     help="directory where the run is saved (results.csv, run.log, info.txt)")
     ap.add_argument("--smt_trace", default="", metavar="DIR",
                     help="save the SMT-LIB instances of the solver calls into DIR (incremental "
-                         "Kind 2 traces and standalone scripts, one per check-sat; "
-                         "src/kindhml/smt_trace.py)")
+                         "Kind 2 traces and standalone scripts, one per check-sat), written "
+                         "after each task (src/kindhml/smt_trace.py)")
     ap.add_argument("--smt_trace_logics", default="", metavar="L1,L2,...",
                     help="with --smt_trace, keep only the instances in these logics, e.g. "
                          "QF_NIA,NIA (default: all)")
@@ -362,8 +373,11 @@ def main():
         args.cores = cpu.resolve(args.cores)
     except ValueError:
         ap.error(f"--cores: N >= 0, or auto, not {args.cores}")
-    if args.smt_trace and args.cores is not None:
-        args.cores = 1                  # the names of the trace files would collide
+    try:                                # before any fork: the tasks and workers inherit it
+        solvers.configure(solvers.parse_list(args.solvers) if args.solvers else None,
+                          args.solver_command)
+    except ValueError as e:
+        ap.error(str(e))
     global LOG, C
     C = palette(args.color)
     expand = () if args.expand == "none" else tuple(args.expand.split(","))
@@ -384,6 +398,8 @@ def main():
     cpus = cpu.pin(args.cores)
     say(f"cores: {args.cores if args.cores is not None else 'unpinned'} "
         f"(CPUs {','.join(map(str, cpus))})")
+    for line in solvers.describe():
+        say(line)
     if args.smt_trace_logics and not args.smt_trace:
         ap.error("--smt_trace_logics needs --smt_trace")
     smt_trace.configure(os.path.abspath(args.smt_trace) if args.smt_trace else None,
@@ -418,6 +434,7 @@ def main():
             # bracket
             used = cpu.python_seconds() + (kind2.slice_cpu(os.getpid()) or 0) - start_cpu
             elapsed = f"(cpu {used:.1f}s) [{time.time()-start:.1f}s]"
+            smt_trace.finish_task(f, "invariants", args.cores or 1)
             for invs in entries:
                 head = f"({V.invariant_label(invs)}) " if len(entries) > 1 else ""
                 say(f"{V.stem(f):>18}   {head}{V.invariant_summary(invs)} {elapsed}",
@@ -489,6 +506,8 @@ def main():
                                                  if cpu_solvers is not None else None),
                                  "cores": args.cores})
                 out_csv.flush()
+            # the files of its SMT trace, after the task (not in its wall time)
+            smt_trace.finish_task(f, prop.name, args.cores or 1)
         if not args.from_scratch and (args.print_invariants or LOG):
             # always in the log; on the screen with --print_invariants
             for line in V.invariant_report(context):

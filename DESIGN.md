@@ -185,6 +185,35 @@ Houdini and the other checks keep Kind 2's options. Measurements (cvc5 1.4.2):
 `KINDHML_CVC5_OPTIONS=kind2` makes `cvc5-mbqi` cvc5 with Kind 2's options;
 `KINDHML_INT_WITNESS_SOLVERS` sets the solvers of those checks (default `cvc5-mbqi,z3`).
 
+**The solvers of a run** (`--solvers`, `--solver_command`, `src/kindhml/solvers.py`,
+2026-11-22). The user lists solvers (default: the known ones installed: z3, cvc5, n2l2,
+yicesqs); a solver the tool does not know is defined by a command line on an SMT-LIB file. The
+tool decides which solvers each kind of check gets (`solvers.plan`):
+* the race R: one step of the solver adapter (`adapter.py`, which poses as z3 for Kind 2), in
+  which the first answer wins, of z3's session with Kind 2's commands (if z3 is listed),
+  cvc5 with MBQI alone (if cvc5 is listed), n2l2 (only without cvc5), and every defined
+  solver; yicesqs (only without cvc5) follows R as a later step, as it needs several runs per
+  query;
+* on integer contracts: checks on free values R; with an existential over integers,
+  `cvc5-mbqi` then R; Houdini z3, cvc5; Kind 2's search cvc5, z3 (the listed ones; none: R);
+  quantifier-free queries in the adapter: z3's session;
+* on real contracts (`verify.uses_reals`): the lists before the option, restricted to the
+  listed z3 and cvc5, followed by the race of the other solvers that read reals, if any;
+* when R is z3 or cvc5 alone, the adapter is not used: the lists before the option, restricted.
+
+With z3 and cvc5 this is, on integer contracts, the best configuration measured on the integer
+families (run bc26 of 2026-11-21: 4.6% less time than before, the same verdicts, the gain
+reproduced), and on real contracts the configuration before, which the study of the real
+families kept (2026-11-22: on their quantified queries z3 decides the most, yicesqs only
+complements it, cvc5 adds nothing, n2l2 does not read reals). The default (all four solvers
+detected) gave the verdicts of bc26 in the same time (run base34 of 2026-11-22). With n2l2 next
+to z3 and cvc5 (run tri29), n2l2 answered no check first and the time was that of bc26, so n2l2
+takes part only without cvc5 (`solvers.WITH_CVC5 = False`, decided 2026-11-22). z3 stays the tool's
+internal engine whatever the list (the extension step, the direct path, the runs that rebuild
+counterexamples, the checks of the models of other solvers). The variables
+`KINDHML_AUTO_ORDER`, `KINDHML_FREE_SOLVERS`, `KINDHML_INT_WITNESS_SOLVERS`,
+`KINDHML_HOUDINI_SOLVERS` and `KINDHML_ADAPTER_QF` override one role each (experiments).
+
 ## 3. Assumptions of the paper (A1–A7) and how they are enforced
 
 * A1 (finite addresses/methods): `n_participants` user addresses from the command line
@@ -725,7 +754,9 @@ a worker runs several sides in turn; a free CPU starts the exact side with one m
 early, one at a time (`spare_side`). A side that raises, or whose worker dies, ends with
 status error, and the other sides go on (serially, the check failed). The command lines pin
 the whole run to its N CPUs (`os.sched_setaffinity`), so that the number of cores is the
-number used; `--smt_trace` uses one core (the names of its files would collide).
+number used. With `--smt_trace`, the workers trace their calls too: each call keeps its raw
+material (Kind 2's output directory) under a name with its process id, also when its worker is
+stopped, and the files are written after the task (`smt_trace.py`).
 
 Processes: the solver runs of a check are systemd scopes named after the root process of the
 check, in its slice `kindhml-<root>.slice`, which `kill_runs` and `stop_slice` stop as a

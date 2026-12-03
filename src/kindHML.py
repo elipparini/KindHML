@@ -21,6 +21,7 @@ from kindhml import cpu                              # noqa: E402
 from kindhml import fix_hash_seed                    # noqa: E402
 from kindhml import kind2                            # noqa: E402
 from kindhml import smt_trace                        # noqa: E402
+from kindhml import solvers                          # noqa: E402
 from kindhml import verify as V                     # noqa: E402
 from kindhml.colors import palette                  # noqa: E402
 from kindhml.encode_formula import METHOD_COPIES, MODES, parse_expand   # noqa: E402
@@ -72,9 +73,20 @@ def main() -> int:
                     const="parameterized", help="the same as --users_mode parameterized")
     ap.add_argument("--only_lus", action="store_true", help="only generate the Lustre files")
     ap.add_argument("--cex", action="store_true", help="print counterexamples")
-    ap.add_argument("--solver", choices=("auto",) + SOLVERS, default="auto",
-                    help="SMT solver used by Kind 2; auto: cvc5 for at most half of the "
-                         "timeout, then z3 if there is no verdict (default: auto)")
+    ap.add_argument("--solvers", default=None, metavar="S1,S2,...",
+                    help="the SMT solvers of the checks: z3, cvc5, n2l2, yicesqs, and the ones"
+                         " defined with --solver_command (default: the known ones installed);"
+                         " the tool decides which checks each one gets (src/kindhml/solvers.py)")
+    ap.add_argument("--solver_command", action="append", default=[], metavar="NAME=COMMAND",
+                    help="defines a solver: COMMAND runs it on an SMT-LIB file, with {file} and"
+                         " optionally {seconds} or {ms} for its time limit, e.g."
+                         " 'bitwuzla=bitwuzla --time-limit={ms} {file}'; it prints sat, unsat"
+                         " or unknown, and the model for (get-model); the solver joins"
+                         " --solvers (repeatable)")
+    ap.add_argument("--solver", default="auto",
+                    help="the solver of Kind 2's search on the transition system, one of"
+                         f" {', '.join(SOLVERS)} or a defined one (default auto: from"
+                         " --solvers)")
     ap.add_argument("--mode", choices=MODES, default=V.DEFAULT_MODE,
                     help=f"encoding of modalities (default: {V.DEFAULT_MODE})")
     ap.add_argument("--expand", default=",".join(V.DEFAULT_EXPAND),
@@ -90,8 +102,8 @@ def main() -> int:
     ap.add_argument("--out_results", default="out_results", help="directory for the verdicts")
     ap.add_argument("--smt_trace", default="", metavar="DIR",
                     help="save the SMT-LIB instances of the solver calls into DIR (incremental "
-                         "Kind 2 traces and standalone scripts, one per check-sat; "
-                         "src/kindhml/smt_trace.py)")
+                         "Kind 2 traces and standalone scripts, one per check-sat), written "
+                         "after each property (src/kindhml/smt_trace.py)")
     ap.add_argument("--smt_trace_logics", default="", metavar="L1,L2,...",
                     help="with --smt_trace, keep only the instances in these logics, e.g. "
                          "QF_NIA,NIA (default: all)")
@@ -106,8 +118,14 @@ def main() -> int:
         args.cores = cpu.resolve(args.cores)
     except ValueError:
         ap.error(f"--cores: N >= 0, or auto, not {args.cores}")
-    if args.smt_trace and args.cores is not None:
-        args.cores = 1                  # the names of the trace files would collide
+    try:                                # before any fork: the workers inherit it
+        solvers.configure(solvers.parse_list(args.solvers) if args.solvers else None,
+                          args.solver_command)
+    except ValueError as e:
+        ap.error(str(e))
+    if args.solver not in ("auto",) + SOLVERS and kind2.adapter_chain(args.solver) is None:
+        ap.error(f"--solver: auto, one of {', '.join(SOLVERS)}, adapter:CHAIN or a defined"
+                 f" solver, not {args.solver}")
     args.users_mode = V.users_mode_of(args.users_mode)
     if args.n_of_participants is None:
         if args.strategy == "kind2" or args.users_mode == "parameterized":
@@ -152,6 +170,7 @@ def main() -> int:
                                      user_invariants=not args.no_user_invariants,
                                      users_mode=args.users_mode)
         elapsed = c.dim(f"[{time.time() - start:.1f}s]")
+        smt_trace.finish_task(args.contract, "invariants", args.cores or 1)
         for invs in entries:
             head = f"({V.invariant_label(invs)}) " if len(entries) > 1 else ""
             print(f"{name} - {head}{V.invariant_summary(invs, c)} {elapsed}", flush=True)
@@ -187,6 +206,7 @@ def main() -> int:
                            users_mode=args.users_mode, cores=args.cores,
                            kind2_invariants=args.kind2_invariants)
         used = cpu.python_seconds() + (kind2.slice_cpu(os.getpid()) or 0) - start_cpu
+        smt_trace.finish_task(args.contract, prop.name, args.cores or 1)
         print(f"{name} - {outcome.describe(c)} "
               f"{c.dim(f'(cpu {used:.1f}s)')}", flush=True)
         if args.cex and outcome.status == "invalid" and outcome.result.counterexample:

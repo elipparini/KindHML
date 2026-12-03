@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import functools
 import glob
 import json
@@ -19,7 +20,7 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
 
-from . import smt_trace
+from . import calllog, smt_trace, solvers
 from .colors import PLAIN, Palette
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -403,25 +404,37 @@ def kill_runs(pid: int, alive: bool) -> None:
     stop_slice(pid)
 
 
-SOLVERS = ("z3", "cvc5", "cvc5-mbqi")
+SOLVERS = ("z3", "cvc5", "cvc5-mbqi", "n2l2", "n2l2-plain", "yicesqs")    # and adapter:<chain>
+
+# Solvers reached through the adapter (`adapter.py`, posing as z3 for Kind 2): the chain of
+# backends of each name for the queries with quantifiers; "adapter:<chain>" gives a chain
+# (e.g. "adapter:z3@1+n2l2-p"). The quantifier-free queries go to KINDHML_ADAPTER_QF (z3).
+ADAPTER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "smt-adapter")
+ADAPTER_CHAINS = {"n2l2": "n2l2-p", "n2l2-plain": "n2l2", "yicesqs": "yicesqs"}
+
+
+def adapter_chain(solver: str) -> Optional[str]:
+    """The chain of backends of a solver reached through the adapter (a solver defined with
+    --solver_command is its own chain), else None."""
+    if solver.startswith("adapter:"):
+        return solver[len("adapter:"):]
+    if solver in solvers.commands():
+        return solver
+    return ADAPTER_CHAINS.get(solver)
 
 
 def find_z3() -> str:
     """$Z3, then the z3 next to the Python interpreter (pip package z3-solver), then z3 on
-    the PATH."""
-    bin_dir = os.path.dirname(os.path.abspath(sys.executable))
-    for c in (os.environ.get("Z3"), os.path.join(bin_dir, "z3"), shutil.which("z3")):
-        if c and os.path.isfile(c):
-            return c
-    raise FileNotFoundError("z3 not found: set $Z3 or pip install z3-solver")
+    the PATH (`solvers.binary`)."""
+    found = solvers.binary("z3")
+    if found is None:
+        raise FileNotFoundError("z3 not found: set $Z3 or pip install z3-solver")
+    return found
 
 
 def find_cvc5() -> Optional[str]:
-    """$CVC5, then cvc5 on the PATH; None if neither exists."""
-    for c in (os.environ.get("CVC5"), shutil.which("cvc5")):
-        if c and os.path.isfile(c) and os.access(c, os.X_OK):
-            return c
-    return None
+    """$CVC5, then cvc5 on the PATH; None if neither exists (`solvers.binary`)."""
+    return solvers.binary("cvc5")
 
 
 # cvc5 with MBQI alone (solver "cvc5-mbqi"), the script passed to Kind 2 with --cvc5_bin
@@ -439,22 +452,36 @@ def cvc5_mbqi() -> bool:
 
 
 def solver_args(solver: str) -> List[str]:
-    """Kind 2 options selecting the SMT solver (z3: `find_z3`; cvc5: Kind 2's options;
-    cvc5-mbqi: `cvc5_mbqi`)."""
+    """Kind 2 options selecting the SMT solver (z3: `find_z3`; cvc5: `find_cvc5` with Kind 2's
+    options; cvc5-mbqi: `cvc5_mbqi`; through the adapter: `adapter_chain`)."""
     if solver == "cvc5-mbqi" and cvc5_mbqi():
         return ["--smt_solver", "cvc5", "--cvc5_bin", CVC5_WRAPPER]
+    if adapter_chain(solver) is not None:
+        return ["--smt_solver", "z3", "--z3_bin", ADAPTER]
     if solver in ("cvc5", "cvc5-mbqi"):
-        return ["--smt_solver", "cvc5"]
+        cvc5 = find_cvc5()
+        return ["--smt_solver", "cvc5"] + (["--cvc5_bin", cvc5] if cvc5 else [])
     if solver == "z3":
         return ["--smt_solver", "z3", "--z3_bin", find_z3()]
     raise ValueError(f"unknown solver {solver}")
 
 
 def solver_env(solver: str) -> Optional[dict]:
-    """The environment of Kind 2 for `solver`: with `CVC5_WRAPPER`, the cvc5 it runs; None
-    (this process's environment) otherwise."""
+    """The environment of Kind 2 for `solver`: with `CVC5_WRAPPER`, the cvc5 it runs; with
+    the adapter, its chain, the chain of the quantifier-free queries (`solvers.strategy`,
+    unless KINDHML_ADAPTER_QF is set), Python and package (its deadline: `run`); None (this
+    process's environment) otherwise."""
     if solver == "cvc5-mbqi" and cvc5_mbqi():
         return {**os.environ, "KINDHML_CVC5_REAL": find_cvc5()}
+    chain = adapter_chain(solver)
+    if chain is not None:
+        src = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.environ.get("PYTHONPATH")
+        return {**os.environ, "KINDHML_ADAPTER_CHAIN": chain,
+                "KINDHML_ADAPTER_QF": (os.environ.get("KINDHML_ADAPTER_QF")
+                                       or solvers.strategy(False).qf),
+                "KINDHML_ADAPTER_PYTHON": sys.executable,
+                "PYTHONPATH": src + (os.pathsep + path if path else "")}
     return None
 
 
@@ -490,26 +517,39 @@ def run(lustre: str, timeout: Optional[float], extra_args: Optional[List[str]] =
     the plain-text output is read, with counterexamples disabled: Kind 2 always builds them
     in JSON mode, which can take longer than finding them (and cannot be interrupted).
     With `stop`, a function called every POLL_SECONDS while Kind 2 runs: when it returns
-    true, Kind 2 is killed, and the result (`stopped`) has what it reported until then."""
+    true, Kind 2 is killed, and the result (`stopped`) has what it reported until then.
+    With SMT tracing on, the output directory of Kind 2 is a raw call of the trace
+    (`smt_trace.kind2_dir`), not deleted, also when the run is stopped."""
     kind2 = kind2 or find_kind2()
-    with tempfile.TemporaryDirectory(prefix="kindhml_") as tmp:
+    t0 = time.time()
+    traced = smt_trace.kind2_dir(solver, t0)
+    with (contextlib.nullcontext(traced) if traced is not None
+          else tempfile.TemporaryDirectory(prefix="kindhml_")) as tmp:
         path = os.path.join(tmp, "task.lus")
         with open(path, "w") as f:
             f.write(lustre)
         output = ["-json"] if cex else text_args(kind2)
         limit = ["--timeout", str(timeout)] if timeout is not None else []
+        env = solver_env(solver)
+        if env is not None and adapter_chain(solver) is not None:
+            env["KINDHML_ADAPTER_DEADLINE"] = (f"{t0 + timeout:.3f}" if timeout is not None
+                                               else "")
+            env["KINDHML_CALL_TASK"] = calllog.current_task()
+            env["KINDHML_CALL_ID"] = f"{os.getpid()}@{t0:.3f}"   # pid and start in calls.csv
+            env["KINDHML_CALL_ROLE"] = calllog.role("kind2", calllog.stack(),
+                                                    calllog.engines_of(extra_args))
         raw, err, killed, oom_kills, stopped = _run_command(
             [kind2] + output + default_args(kind2) + solver_args(solver) + limit
             + ["--output_dir", tmp]
             + smt_trace.kind2_args() + (extra_args or []) + [path],
-            timeout + 10 if timeout is not None else None, solver_env(solver), stop)
-        smt_trace.record_kind2(tmp, lustre, solver)
+            timeout + 10 if timeout is not None else None, env, stop)
     if save_to:
         with open(save_to, "w") as f:
             f.write(raw)
     out = parse_output(raw, err) if cex else parse_text(raw, err)
     if stopped:
         out.stopped = True
+        _log_run(out, solver, t0, timeout, lustre, extra_args, cex)
         return out
     note_front_end(lustre, timeout, out)
     if killed:
@@ -519,7 +559,17 @@ def run(lustre: str, timeout: Optional[float], extra_args: Optional[List[str]] =
         out.memory_killed = True
         out.errors.append(f"the memory limit ({memory_limit_mb()} MB) killed"
                           f" {oom_kills} process(es)")
+    _log_run(out, solver, t0, timeout, lustre, extra_args, cex)
     return out
+
+
+def _log_run(out: "Kind2Output", solver: str, t0: float, timeout: Optional[float],
+             lustre: str, extra_args: Optional[List[str]], cex: bool) -> None:
+    """The row of a run of Kind 2 in the call log (`calllog.py`), if it is on."""
+    if calllog.directory() is not None:
+        answer, flags = calllog.kind2_answer(out)
+        calllog.record("kind2", solver, t0, timeout, len(lustre), answer, flags,
+                       calllog.engines_of(extra_args), cex)
 
 
 POLL_SECONDS = 1.0          # how often a run with `stop` calls it (`run`)

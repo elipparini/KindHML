@@ -1,0 +1,5 @@
+#!/bin/sh
+# An SMT solver for Kind 2 that runs file-based solvers on each query (`kindhml/adapter.py`).
+# kind2.py passes this script to Kind 2 as --z3_bin, with the Python interpreter in
+# KINDHML_ADAPTER_PYTHON and the package on PYTHONPATH (`kind2.solver_env`).
+exec "${KINDHML_ADAPTER_PYTHON:-python3}" -m kindhml.adapter "$@"

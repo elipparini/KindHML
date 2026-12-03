@@ -196,7 +196,7 @@ def test_cvc5_with_mbqi_alone(monkeypatch, tmp_path):
     cvc5.chmod(0o755)
     monkeypatch.setenv("CVC5", str(cvc5))
     monkeypatch.delenv("KINDHML_CVC5_OPTIONS", raising=False)
-    assert kind2.solver_args("cvc5") == ["--smt_solver", "cvc5"]
+    assert kind2.solver_args("cvc5") == ["--smt_solver", "cvc5", "--cvc5_bin", str(cvc5)]
     assert kind2.solver_env("cvc5") is None
     args = kind2.solver_args("cvc5-mbqi")
     assert args == ["--smt_solver", "cvc5", "--cvc5_bin", kind2.CVC5_WRAPPER]
@@ -211,7 +211,7 @@ def test_cvc5_with_mbqi_alone(monkeypatch, tmp_path):
     assert out == ["--version"]
     assert kind2.solver_env("z3") is None
     monkeypatch.setenv("KINDHML_CVC5_OPTIONS", "kind2")
-    assert kind2.solver_args("cvc5-mbqi") == ["--smt_solver", "cvc5"]
+    assert kind2.solver_args("cvc5-mbqi") == ["--smt_solver", "cvc5", "--cvc5_bin", str(cvc5)]
     assert kind2.solver_env("cvc5-mbqi") is None
 
 

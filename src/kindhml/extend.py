@@ -41,6 +41,7 @@ from typing import Deque, Dict, Iterator, List, Optional, Tuple
 
 import z3
 
+from . import calllog
 from . import direct as D
 from . import lustre as L
 from . import syntax as S
@@ -405,7 +406,11 @@ class Completion:
         solver = z3.Solver()
         solver.set("timeout", max(1, int(seconds * 1000)))
         solver.add(f)
-        if solver.check() != z3.sat:
+        t0 = time.time()
+        result = solver.check()
+        if calllog.directory() is not None:
+            calllog.record("extend", "z3", t0, seconds, len(f.sexpr()), str(result))
+        if result != z3.sat:
             return None
         model = solver.model()
         values = {n: _python(model.eval(v, model_completion=True))

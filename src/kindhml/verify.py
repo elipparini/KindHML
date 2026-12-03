@@ -18,7 +18,7 @@ from .builder import parse, parse_spec
 from . import lustre_subst
 from . import numwit
 from . import parallel
-from . import smt_trace
+from . import solvers
 from .encode_formula import EncodingTimeout, FormulaEncoder
 from .encode_trans import BALANCE, Encoder, param_var, proc_const, summed_maps
 from .errors import KindHMLError
@@ -257,12 +257,25 @@ STUCK_AFTER = 16.0                  # Houdini drops generated candidates undecid
 DECLARED_STUCK_AFTER = 8 * STUCK_AFTER
 STORED = "houdini progress"         # context[(STORED, key)]: a Houdini of another process
 LIGHT_ENGINES = ["--enable", "BMC", "--enable", "IND"]
-FREE_SOLVERS = ("z3", "cvc5")       # z3 first: nlsat for nonlinear real queries
+# The solvers of each kind of check come from the solvers of the run (`solvers.strategy`,
+# `_strategy`); the lists below are those before that option, with z3 and cvc5 (z3 first in
+# the checks on free values: nlsat for nonlinear real queries), and the defaults of
+# `_free_run`, `_free_run_cex`, `_free_run_all`. The variables override them (`solvers.py`).
+FREE_SOLVERS = tuple(os.environ.get("KINDHML_FREE_SOLVERS", "z3,cvc5").split(","))
+HOUDINI_SOLVERS = tuple(os.environ.get("KINDHML_HOUDINI_SOLVERS", ",".join(FREE_SOLVERS))
+                        .split(","))
 # the checks on free values of a property with an existential over integers: cvc5 with MBQI
 # alone (`kind2.cvc5_mbqi`), whose hard queries are satisfiable (DESIGN.md, "Solvers"); z3
 # timed out on 3 of 7 such checks of the AMM, cvc5-mbqi decided all 7 in 0.1 s (2026-11-02)
 INT_WITNESS_SOLVERS = tuple(os.environ.get("KINDHML_INT_WITNESS_SOLVERS",
                                            "cvc5-mbqi,z3").split(","))
+# the solver adapter of Kind 2 ("adapter:CHAIN" in the lists above) only on Kind 2 inputs of at
+# most this many MB (0: no limit; `_solvers_for`). The adapter gives each check to its solvers
+# as a standalone query, solved from scratch, where Kind 2's own z3 reuses its earlier work:
+# on the integer families (2026-11-20, runs base1 and f13), free checks of Kind 2 inputs under
+# 250 KB took 2,978 s with the adapter against 6,585 s without, of 1.5 MB or more 4,134 s
+# against 2,002 s, and the same between (the limit 1 MB is chosen from these runs)
+ADAPTER_MAX_MB = float(os.environ.get("KINDHML_ADAPTER_MAX_MB") or 0)
 # parameterized mode: the budget of each step confirming that a counterexample found extends
 # to more users (its final state, its check with other balances), even after the time limit
 CONFIRM_SECONDS = 10.0
@@ -394,7 +407,8 @@ def _verify(program, prop, n_users, timeout, mode, expand, lus_path, extra_args,
             f.write(lustre_for(program, prop, users, mode, expand, ghost_sums=ghost))
     if strategy == "kind2":
         return kind2_search(prop, lustre_for(program, prop, n_users, mode, expand),
-                            timeout or None, extra_args, solver, cex)
+                            timeout or None, extra_args, solver, cex,
+                            order=_strategy(program).auto_order)
 
     def side(users: int, ghost: bool, goal: Optional[int], cut: Optional[Cutoff],
              **flags) -> _Side:
@@ -412,11 +426,10 @@ def _verify(program, prop, n_users, timeout, mode, expand, lus_path, extra_args,
             + ([frozenset({"extend"})] if complete else [])
         return s
 
-    # several cores: the sides in parallel (`parallel.py`); not with SMT traces, whose file
-    # names would collide
+    # several cores: the sides in parallel (`parallel.py`)
     coord = (parallel.Coordinator(cores, deadline, prop, context, _step, houdini_progress,
                                   resume_houdini, _failed, _merge_lanes, _Lane)
-             if cores is not None and cores >= 2 and smt_trace.TRACER is None else None)
+             if cores is not None and cores >= 2 else None)
     if users_mode == "exact" and n_users != ANY:
         if coord is not None:
             return coord.drive(_OneCombiner(side(n_users, False, n_users, None), coord.stop))
@@ -608,7 +621,8 @@ def _witness_rounds(program: S.Program, prop: S.Property, context: dict, mode: s
             u = max(1, invs.checks.property_count(prem, inst))
             checks_u = invs.checks_for(u)
             lus, names = checks_u.property_check(inst, prem)
-            status, res, _, _ = _free_run_cex(lus, case if case in names else names[0], b)
+            status, res, _, _ = _free_run_cex(lus, case if case in names else names[0], b,
+                                              _strategy(program).free)
             if status == "valid" and len(names) == 1:
                 return text, inst, [prem], 0        # its check proves the property
             if status != "invalid" or res is None or not res.counterexample:
@@ -676,7 +690,7 @@ def _witness_rounds(program: S.Program, prop: S.Property, context: dict, mode: s
             else:
                 lus, names = invs.checks_for(u).property_check(inst, premises[i])
                 status, case, solver = _free_run(lus, names, per if left is None
-                                                 else min(per, left))
+                                                 else min(per, left), _strategy(program).free)
             if status == "valid":
                 low = max(invs.users, u)
                 o = _valid(prop, "invariants", time.time() - start, solver)
@@ -750,7 +764,8 @@ def _chain_rounds(program: S.Program, prop: S.Property, sh: chains.Shape, contex
             values = None
             if status == "inapplicable":
                 lus, names = checks.property_check(inst, premises)
-                status, res, solver, _ = _free_run_cex(lus, names[0], b)
+                status, res, solver, _ = _free_run_cex(lus, names[0], b,
+                                                       _strategy(program).free)
                 if status == "invalid" and res is not None and res.counterexample:
                     values = state_values(res.counterexample)
             elif status == "invalid" and answer is not None:
@@ -1274,9 +1289,10 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
     # an existential over numbers in positive position: Kind 2 leaves the checks on free
     # values undecided, z3 directly may decide them (`direct.py`)
     numeric = has_witness(prop.formula)
-    # the solvers of its checks on free values through Kind 2 (Houdini keeps FREE_SOLVERS)
-    free_solvers = (INT_WITNESS_SOLVERS if has_witness(prop.formula, types=(S.INT, S.UINT))
-                    else FREE_SOLVERS)
+    # the solvers of its checks on free values through Kind 2 (Houdini: `_Invariants.make`)
+    plan = _strategy(program)
+    free_solvers = (plan.int_witness if has_witness(prop.formula, types=(S.INT, S.UINT))
+                    else plan.free)
     direct_cases: Dict[tuple, Optional[_DirectCases]] = {}
     # whether the exact checks go to z3 directly: [tried, applicable]; tried false until the
     # first exact check, applicable false once one is outside the fragment
@@ -1775,7 +1791,8 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 lus = k2_program()
                 stop = (k2_stop if lane is not None and kind2_invariants != "none"
                         and k2_with is None else None)
-                o = kind2_search(prop, lus, b, engines, solver, cex, stop)
+                o = kind2_search(prop, lus, b, engines, solver, cex, stop,
+                                 order=plan.auto_order)
                 if o.stopped:
                     continue                # the next run has the invariants of Houdini
                 kind2_failed = o.status not in ("valid", "invalid")
@@ -2003,13 +2020,15 @@ def prove_invariants(program: S.Program, n_users: Users, timeout: Optional[float
 
 def kind2_search(prop: S.Property, lustre: str, timeout: Optional[float],
                  extra_args: Optional[List[str]] = None, solver: str = "auto",
-                 cex: bool = False, stop: Optional[Callable[[], bool]] = None) -> Outcome:
-    """Kind 2 on the transition system. Solver "auto" runs Kind 2 with AUTO_ORDER[0] for at
-    most half of the time and, if that gives no verdict, with AUTO_ORDER[1] for the rest
-    (without a time limit, only AUTO_ORDER[0]). A run shorter than `_kind2_floor` is not
-    started (its solver gets the time instead, or none). With `stop` (`kind2.run`), the
-    search ends when it returns true, without a verdict (`Outcome.stopped`)."""
-    solvers = list(AUTO_ORDER) if solver == "auto" else [solver]
+                 cex: bool = False, stop: Optional[Callable[[], bool]] = None,
+                 order: Optional[Tuple[str, ...]] = None) -> Outcome:
+    """Kind 2 on the transition system. Solver "auto" runs Kind 2 with the solvers of `order`
+    (`solvers.Strategy.auto_order`; default AUTO_ORDER) in turn, each but the last for at
+    most half of the time left (without a time limit, only the first). A run shorter than
+    `_kind2_floor` is not started (its solver gets the time instead, or none). With `stop`
+    (`kind2.run`), the search ends when it returns true, without a verdict
+    (`Outcome.stopped`)."""
+    solvers = list(order or AUTO_ORDER) if solver == "auto" else [solver]
     if timeout is None:
         solvers = solvers[:1]
     outcome, killed = None, False
@@ -2077,12 +2096,57 @@ def _valid(prop: S.Property, method: str, elapsed: float, solver: str = "") -> O
                    solver, method)
 
 
+def uses_reals(program: S.Program) -> bool:
+    """Whether a program has real numbers: real balances, or a real type or literal anywhere
+    in its contracts or properties (the strategy of its solvers, `solvers.plan`)."""
+    key = id(program)
+    if key not in _REALS or _REALS[key][0] is not program:
+        def visit(x) -> bool:
+            if x == S.REAL or isinstance(x, S.RealLit):
+                return True
+            if isinstance(x, tuple):
+                return any(visit(y) for y in x)
+            if hasattr(x, "__dataclass_fields__"):
+                return any(visit(getattr(x, n)) for n in x.__dataclass_fields__)
+            return False
+        _REALS[key] = (program, program.balance_type == S.REAL
+                       or visit((program.contracts, program.properties)))
+    return _REALS[key][1]
+
+
+_REALS: Dict[int, Tuple[S.Program, bool]] = {}
+
+
+def _strategy(program: S.Program) -> solvers.Strategy:
+    """The solvers of each kind of check on `program` (`solvers.strategy`)."""
+    return solvers.strategy(uses_reals(program))
+
+
+def _solvers_for(lustre: str, names: Tuple[str, ...]) -> Tuple[str, ...]:
+    """The solvers of a check on free values of `lustre`: `names`, but on an input above
+    `ADAPTER_MAX_MB` each adapter is replaced by Kind 2's own z3, and cvc5 follows if no cvc5
+    is in the list and cvc5 is a solver of the run (so the lists "adapter:...",
+    "cvc5-mbqi,adapter:..." become "z3,cvc5", "cvc5-mbqi,z3")."""
+    if (not ADAPTER_MAX_MB or len(lustre) <= ADAPTER_MAX_MB * 1e6
+            or not any(s.startswith("adapter:") for s in names)):
+        return names
+    out: List[str] = []
+    for s in names:
+        s = "z3" if s.startswith("adapter:") else s
+        if s not in out:
+            out.append(s)
+    if not any(s.startswith("cvc5") for s in out) and "cvc5" in solvers.current().listed:
+        out.append("cvc5")
+    return tuple(out)
+
+
 def _free_run(lustre: str, names: List[str], budget: float,
-              solvers: Tuple[str, ...] = FREE_SOLVERS):
+              solvers: Optional[Tuple[str, ...]] = None):
     """A check on free values, with properties `names` (the cases of a property), with
-    `solvers` in turn (3/4 of the budget for the first, which usually decides or gives up
-    fast, the rest for the second). Returns ("valid" if all
+    `solvers` in turn (default `FREE_SOLVERS`; 3/4 of the budget for the first, which
+    usually decides or gives up fast, the rest for the second). Returns ("valid" if all
     cases are valid, "invalid" if one is, else "unknown"; the refuted case; the solver)."""
+    solvers = _solvers_for(lustre, solvers or FREE_SOLVERS)
     deadline = time.time() + budget
     valid: set = set()
     floor = _kind2_floor(lustre)
@@ -2230,18 +2294,20 @@ def _inputs(model: Optional[Dict[str, object]]) -> str:
     return f"; with {', '.join(shown)}" if shown else ""
 
 
-def _free_run_cex(lustre: str, name: str, budget: float):
-    """A check on free values with one property, with FREE_SOLVERS (3/4 of the budget for
-    the first): (status, the property's result with its counterexample, solver, whether the
-    memory limit killed a process)."""
+def _free_run_cex(lustre: str, name: str, budget: float,
+                  solvers: Optional[Tuple[str, ...]] = None):
+    """A check on free values with one property, with `solvers` (default `FREE_SOLVERS`;
+    3/4 of the budget for the first): (status, the property's result with its counterexample,
+    solver, whether the memory limit killed a process)."""
+    solvers = _solvers_for(lustre, solvers or FREE_SOLVERS)
     deadline = time.time() + budget
     status, res, used, killed = "unknown", None, "", False
     floor = _kind2_floor(lustre)
-    for i, s in enumerate(FREE_SOLVERS):
+    for i, s in enumerate(solvers):
         left = deadline - time.time()
         if left < floor:
             break
-        b = max(left * 3 / 4 if i < len(FREE_SOLVERS) - 1 else left, 1, floor)
+        b = max(left * 3 / 4 if i < len(solvers) - 1 else left, 1, floor)
         out = kind2.run(lustre, b, solver=s, extra_args=LIGHT_ENGINES, cex=True)
         killed = killed or out.memory_killed
         res = next((p for p in out.properties if p.name == name), None)
@@ -2251,16 +2317,18 @@ def _free_run_cex(lustre: str, name: str, budget: float):
     return status, res, used, killed
 
 
-def _free_run_all(lustre: str, budget: float):
-    """A check on free values with several properties: (the decided ones, by name; whether
-    the memory limit killed a process)."""
+def _free_run_all(lustre: str, budget: float, solvers: Optional[Tuple[str, ...]] = None):
+    """A check on free values with several properties, with `solvers` (default
+    `FREE_SOLVERS`): (the decided ones, by name; whether the memory limit killed a
+    process)."""
+    solvers = _solvers_for(lustre, solvers or FREE_SOLVERS)
     deadline = time.time() + budget
     decided: Dict[str, str] = {}
     names: set = set()
     killed = False
-    for i, s in enumerate(FREE_SOLVERS):
+    for i, s in enumerate(solvers):
         left = deadline - time.time()
-        b = max(left * 3 / 4 if i < len(FREE_SOLVERS) - 1 else left, 1)
+        b = max(left * 3 / 4 if i < len(solvers) - 1 else left, 1)
         out = kind2.run(lustre, b, solver=s, extra_args=LIGHT_ENGINES)
         killed = killed or out.memory_killed
         names |= {p.name for p in out.properties}
@@ -2293,6 +2361,7 @@ class _Invariants:
         # users >= users (the largest cutoff of the steps); otherwise, for n_users
         self.users: Optional[int] = None if self.candidates else self._proved_users([])
         self.dropped: Dict[str, str] = {}
+        self.solvers: Tuple[str, ...] = HOUDINI_SOLVERS     # of its passes (`make`)
         # for the current candidates: the step programs (one per procedure), and the
         # procedures whose step is proved
         self._for: Optional[List[str]] = None
@@ -2374,6 +2443,7 @@ class _Invariants:
         invs = _Invariants(Checks(extended, n_users, mode, expand, ghost_sums),
                            {r.name for r in generated})
         invs.keys = {r.name: keys[r.name] for r in generated}
+        invs.solvers = _strategy(program).houdini
         return invs
 
     def assumed(self) -> List[str]:
@@ -2423,7 +2493,8 @@ class _Invariants:
                 if left <= 1:
                     break
                 given = min(left, budget)
-                status, res, solver, killed = _free_run_cex(lus, "step", given)
+                status, res, solver, killed = _free_run_cex(lus, "step", given,
+                                                            self.solvers)
                 if status == "valid":
                     self._done.add(i)
                     continue
@@ -2444,7 +2515,7 @@ class _Invariants:
                     break
                 given = min(left, budget)
                 lus1, about = checks.step_check(names, only=(c, p))
-                decided, killed = _free_run_all(lus1, given)
+                decided, killed = _free_run_all(lus1, given, self.solvers)
                 refuted.update({about[q]: f"inductive step ({p.name})"
                                 for q, st in decided.items() if st == "invalid"})
                 if killed:

@@ -11,7 +11,8 @@ paper's definitions to the modules and lists the deviations.
   `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`
   (ANTLR runtime 4.13.2, z3, pytest).
 - Kind 2 (tested with v2.3.0), as `./kind2/kind2`, or `$KIND2`, or on the `PATH`.
-- cvc5 on the `PATH` (Kind 2 calls it); z3 comes with the `z3-solver` package.
+- cvc5 on the `PATH` or `$CVC5` (recommended); z3 comes with the `z3-solver` package. Other
+  solvers are optional (`--solvers` below).
 
 ## Usage
 
@@ -43,8 +44,19 @@ Options:
 - `--only_lus`: only write the Lustre encoding.
 - `--cex`: print counterexamples. Kind 2 may need much longer to build a counterexample than
   to find it, so a property can then need a larger budget.
-- `--solver auto|z3|cvc5`: SMT solver used by Kind 2. `auto` (default) runs cvc5 for at most
-  half of the budget and, if it gives no verdict, z3 for the rest.
+- `--solvers S1,S2,...`: the SMT solvers of the checks. Known: `z3`, `cvc5`, `n2l2`
+  (`$N2L2`, or `n2l2` / `n2l-rs` on the `PATH`) and `yicesqs` (`$YICESQS`, or `yicesqs` on the
+  `PATH`). Default: the known ones installed. The tool decides which checks each solver gets
+  (`src/kindhml/solvers.py`): with z3 and cvc5, the best combination measured. z3 is also used
+  internally whatever the list (it comes with the `z3-solver` package).
+- `--solver_command 'NAME=COMMAND'`: defines another solver, which joins `--solvers`.
+  `COMMAND` runs it on an SMT-LIB file, with `{file}` and optionally `{seconds}` or `{ms}` for
+  its time limit, e.g. `'bitwuzla=bitwuzla --time-limit={ms} {file}'`. It must print `sat`,
+  `unsat` or `unknown`, and the model for `(get-model)`. Its models are checked by z3, its
+  `unsat` answers are not (its soundness is the user's responsibility). Repeatable.
+- `--solver auto|z3|cvc5|...`: the solver of Kind 2's search on the transition system only;
+  `auto` (default) takes the order from `--solvers` (cvc5 for at most half of the budget, then
+  z3).
 - `--mode inline|levels|exists|subst`: encoding of modalities (default `inline`, see
   `DESIGN.md`).
 - `--expand address,method|none`: expand quantifiers over these finite types (default both).
@@ -100,7 +112,10 @@ Options:
   then `__q<i>` for the i-th check-sat of a trace, then the logic), its logic is computed from
   its content (e.g. QF_NIA, NIA, QF_LIA), and identical files are written once.
   `DIR/MANIFEST.csv` has one row per file (origin, logic, answer, duplicates), and
-  `DIR/sources/` the Lustre input of each Kind 2 call. See `src/kindhml/smt_trace.py`.
+  `DIR/sources/` the Lustre input of each Kind 2 call. The files are written after each
+  property, from the raw calls kept in `DIR/raw/` (also those of the parallel workers, and
+  those stopped); `python -m kindhml.smt_trace DIR` writes those left by an interrupted run.
+  See `src/kindhml/smt_trace.py`.
 - `--smt_trace_logics L1,L2,...`: with `--smt_trace`, save only the files in these logics,
   e.g. `QF_NIA,NIA` for nonlinear integer arithmetic.
 

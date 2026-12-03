@@ -46,9 +46,10 @@ import z3
 
 from . import kind2
 from . import lustre as L
-from . import smt_trace
+from . import calllog, smt_trace
 
 TACTIC = "(then simplify nlqsat)"
+DIRECT_LABEL = "z3/nlqsat"          # the solver of the queries, in the call log
 MAX_CASES = 64                      # cases of the fields of enumerated type (`SplitQuery`)
 
 
@@ -481,17 +482,26 @@ class Query:
         a model of the negation (the values of the free constants, rational ones only)."""
         if self.trivial:
             return Answer("valid")
+        t0 = time.time()
+        answer = self._run(timeout)
+        if calllog.directory() is not None:
+            calllog.record("direct", DIRECT_LABEL, t0, timeout, len(self.smtlib()),
+                           answer.status, answer.note)
+        return answer
+
+    def _run(self, timeout: float) -> Answer:
         with tempfile.TemporaryDirectory(prefix="kindhml_") as tmp:
             path = os.path.join(tmp, "query.smt2")
             script = self.smtlib()
             with open(path, "w") as f:
                 f.write(script)
+            traced = smt_trace.direct_call(script)    # before z3: kept if the worker stops
             secs = max(1, ceil(timeout))
             raw, err, killed, oom = kind2.run_command([kind2.find_z3(), f"-T:{secs}", path],
                                                       secs + 5)
         lines = [x for x in raw.splitlines() if x.strip()]
         first = lines[0].strip() if lines else ""
-        smt_trace.record_query(script, first if first in ("sat", "unsat") else "unknown")
+        smt_trace.direct_answer(traced, first if first in ("sat", "unsat") else "unknown")
         if first == "unsat":
             return Answer("valid")
         if first == "sat":
