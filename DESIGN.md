@@ -1467,3 +1467,7 @@ CHAIN_FIRST_ROUND = 30 s (with 4 s, then 8 s, the instances came 3 rounds later,
 the invariants, as the rounds of the other sides take 60-100 s there). These values are
 provisional (measured on these rows only).
 
+Chains on several contracts (2026-12-14; switch KINDHML_CHAINS_MULTI). The modalities of a
+chain may call different contracts (lending-amm Liquidation_attack_any: a swap on the AMM, a
+liquidation on Lending, a swap back): the procedures of the i-th call come from its contract,
+and the sequences are the product of these lists.

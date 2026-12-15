@@ -86,3 +86,24 @@ def test_a_false_chain_property_is_not_proved():
     program, _ = V.load(ORACLE)
     o = V.verify(program, program.prop("Attack_any"), V.ANY, 120)
     assert o.status != "valid", o.describe()
+
+
+TWO = os.path.join(ROOT, "tests", "contracts", "chain", "pool_two.sol")
+
+
+def test_a_chain_on_two_contracts(monkeypatch):
+    """The calls of a chain may be on several contracts (2026-12-14): the procedures of each
+    come from its contract; none with KINDHML_CHAINS_MULTI=0."""
+    program, _ = V.load(TWO)
+    prop = program.prop("Attack_any")
+    sh = chains.shape(prop)
+    assert sh is not None and [m.contract for m in sh.chain] == ["Oracle", "Pool", "Oracle"]
+    search = chains.Search(program, prop, sh)
+    assert len(search.seqs) == 1 * 8 * 1
+    oracle = program.contract("Oracle").proc("set")
+    pool = {p.name: p for p in program.contract("Pool").procs}
+    text, inst = search.instance((oracle, pool["liquidate"], oracle), {"a": "u1", "b": "u2"},
+                                 [{"q": 1}, {"b": "u2", "v": 1}, {"q": 1}])
+    assert text == "set(set_0_q); liquidate(b, liquidate_1_v); set(set_2_q)"
+    monkeypatch.setattr(chains, "MULTI", False)
+    assert chains.shape(prop) is None

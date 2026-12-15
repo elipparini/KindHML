@@ -50,6 +50,9 @@ K = int(os.environ.get("KINDHML_CHAIN_SAMPLES", "4"))
 ENVS = int(os.environ.get("KINDHML_CHAIN_ENVS", "1"))
 BOUNDARY = 0.3                  # probability of a boundary value for a numeric argument
 MAX_SEQUENCES = 20_000          # method sequences scored at most (procedures^k)
+# the calls of a chain on several contracts (`shape`); off with KINDHML_CHAINS_MULTI=0, for
+# comparisons
+MULTI = os.environ.get("KINDHML_CHAINS_MULTI", "1") != "0"
 
 
 @dataclass
@@ -64,7 +67,10 @@ class Shape:
 def shape(prop: S.Property) -> Optional[Shape]:
     """The parts of `prop` if it is a chain of at least two existentials over methods, each
     with its arguments, whose modalities are those of the chain in order (module docstring),
-    with universals over addresses only; else None."""
+    with universals over addresses only; else None. The modalities may call several contracts
+    (`MULTI`): the procedures of each come from its contract. On lending-amm (real)
+    Liquidation_attack_any, the calls are on the AMM, then Lending, then the AMM (2026-12-13;
+    found on these rows)."""
     univ, e = [], prop.formula
     while isinstance(e, S.Quant) and e.kind == "forall":
         if e.type != S.ADDRESS:
@@ -87,7 +93,8 @@ def shape(prop: S.Property) -> Optional[Shape]:
     while isinstance(e, S.Modal):
         chain.append(e)
         e = e.body
-    if len(pairs) < 2 or len(chain) != len(pairs) or len({m.contract for m in chain}) != 1:
+    if len(pairs) < 2 or len(chain) != len(pairs) \
+            or (not MULTI and len({m.contract for m in chain}) != 1):
         return None
     for m, (f, args) in zip(chain, pairs):
         if not (isinstance(m.proc, S.QVar) and m.proc.name == f and args is not None
@@ -135,15 +142,19 @@ class Search:
 
     def __init__(self, program: S.Program, prop: S.Property, sh: Shape, seed: str = "c1"):
         self.program, self.prop, self.sh = program, prop, sh
-        self.contract = sh.chain[0].contract
-        procs = [p for p in program.contract(self.contract).procs if p.name != S.CONSTRUCTOR]
+        # the contract of each call, and its procedures
+        self.contracts = [m.contract for m in sh.chain]
+        procs = [[p for p in program.contract(c).procs if p.name != S.CONSTRUCTOR]
+                 for c in self.contracts]
         # the names that a new existential must avoid (no capture, no clash): those of the
         # property, of the procedures, fields and contracts
         self.taken = _names(prop.formula) | {c.name for c in program.contracts}
         for c in program.contracts:
             self.taken |= {p.name for p in c.procs} | {f.name for f in c.fields}
-        self.seqs = (list(itertools.product(procs, repeat=len(sh.chain)))
-                     if len(procs) ** len(sh.chain) <= MAX_SEQUENCES else [])
+        size = 1
+        for ps in procs:
+            size *= len(ps)
+        self.seqs = list(itertools.product(*procs)) if size <= MAX_SEQUENCES else []
         self.seed = seed
         self.rnd = random.Random(seed)          # the generator of the current state (`add`)
         self.total = [0] * len(self.seqs)       # the sums of the ranks
@@ -190,11 +201,11 @@ class Search:
         for _ in range(K):
             hist, chosen = [st], []
             try:
-                for m, p in zip(self.sh.chain, seq):
+                for c, m, p in zip(self.contracts, self.sh.chain, seq):
                     sender = ev.eval(m.sender, hist, env)
-                    args = self._args(ev, p, st, hist[0], env, sender)
+                    args = self._args(ev, c, p, st, hist[0], env, sender)
                     chosen.append(args)
-                    tx = Tx(sender, self.contract, (self.contract, p.name), args,
+                    tx = Tx(sender, c, (c, p.name), args,
                             ev.eval(m.value, hist, env), ev.eval(m.blocks, hist, env))
                     hist = [ev.interp.step(hist[0], tx)] + hist
                 g = self._margin(ev, hist, env)
@@ -211,11 +222,12 @@ class Search:
             return (x - y) if b.op in (">", ">=") else (y - x)
         return 1 if ev.holds(b, hist, env) else -1
 
-    def _args(self, ev, p: S.Procedure, st0: State, st: State, env: dict, sender) -> dict:
+    def _args(self, ev, contract: str, p: S.Procedure, st0: State, st: State, env: dict,
+              sender) -> dict:
         pool = sorted(_numbers(st0) | _numbers(st))
         pool = sorted(set(pool) | {Fraction(x) / 2 for x in pool} | {x * 2 for x in pool}
                       | {Fraction(1), Fraction(1, 10)})
-        addresses = sorted(set(env.values()) | {self.contract, NULL})
+        addresses = sorted(set(env.values()) | set(self.contracts) | {NULL})
         args = {}
         for x in p.params:
             if x.type == S.ADDRESS:
@@ -229,7 +241,7 @@ class Search:
         bounds = fuzz.boundaries(p)
         for x in p.params:
             if bounds.get(x.name) and self.rnd.random() < BOUNDARY:
-                benv = {"sender": sender, "value": 0, "this": self.contract,
+                benv = {"sender": sender, "value": 0, "this": contract,
                         "args": dict(args)}
                 try:
                     v = fuzz._number_of(ev.interp.eval(self.rnd.choice(bounds[x.name]), st,
@@ -256,7 +268,7 @@ class Search:
         a universal with that value at env, the contract, or null), its numeric arguments
         existential."""
         exists, calls, used = [], [], set(self.taken)
-        for j, (m, p) in enumerate(zip(self.sh.chain, seq)):
+        for j, (c, m, p) in enumerate(zip(self.contracts, self.sh.chain, seq)):
             terms = []
             for x in p.params:
                 if x.type == S.ADDRESS:
@@ -269,7 +281,7 @@ class Search:
                     used.add(name)
                     exists.append((name, x.type))
                     terms.append(S.QVar(name, x.type))
-            calls.append((m, S.ProcConst(self.contract, p.name), tuple(terms)))
+            calls.append((m, S.ProcConst(c, p.name), tuple(terms)))
         e = self.sh.body
         for m, pc, terms in reversed(calls):
             e = S.Modal(m.sender, m.contract, pc, terms, m.value, m.blocks, e)
