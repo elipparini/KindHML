@@ -1491,3 +1491,60 @@ gives it other address arguments. On the crafted `tests/contracts/chain/pool_two
 instance of liquidate had the attacker as the borrower, from reverted samples, and the search
 ended without a proof in 300 s; with the change, the property is proved
 (`tests/test_chains.py`).
+
+### 7.10 Exact checks by enumeration of the arguments of calls (2026-12-14)
+
+`enumeration.py`, switch KINDHML_ENUM_EXACT; designed on the lending-amm rows (int
+Liquidation_attack_any), with no property used as a hint. A candidate counterexample of the
+fuzzer or of the completion is confirmed by the exact check of the property at its state
+(`exact` in `verify._rounds`). With an existential over the integer arguments of calls, z3
+and Kind 2 may leave this check undecided: at the 3-user state where int
+Liquidation_attack_any is false, Kind 2 with cvc5 did not decide it in 900 s. The enumeration
+decides such checks with the reference interpreter. It runs first with a small limit (2,000
+runs in all, `QUICK_CASES`: most states are decided at once), then, if undecided, after z3
+directly and before Kind 2 with the full limit and at most half of the time left (where Kind 2
+decides, an undecided enumeration took 33 s of each check on lending_int
+Liquidation_attack_any); only for integer programs, and only at states of the interpreter.
+
+The argument, in four lemmas (LENDING-AMM.md, Sect. 8.5):
+
+* Lemma 0. If y does not occur in the call of a modality M (sender, procedure, arguments,
+  value, blocks), `exists y . M phi` is equivalent to `M exists y . phi`, and likewise for
+  forall: the transaction does not depend on y. `normalize` moves every quantifier as deep as
+  this, the exchange of quantifiers of the same kind, and the rules for a connective whose
+  other side does not mention the variable allow (the last ones for nonempty domains, so not
+  for methods). A property is enumerable if then every quantifier over integers or
+  calldataargs stands, with others of the same kind, just above a modality whose arguments
+  it is: as one whole argument, or the whole record, and nowhere else.
+* Lemma 1. A run of the procedure with its numeric arguments as symbols (`_SymRun`): values
+  are integers, affine forms, or opaque (a product of symbols, a division or a modulo
+  involving them; a zero divisor reverts the concrete call). It records the conjuncts of the
+  requires that are linear in the symbols, and the implicit requires (uint values
+  nonnegative); a branch, an index, an address or an amount of ether that depends on a symbol
+  makes the enumeration not applicable. The concrete run takes the same branches, so every
+  call that does not revert satisfies the recorded constraints; those with one symbol bound it.
+* Lemma 2. An argument without both bounds is a guard parameter if, in the run (`_GuardRun`),
+  it occurs only as a whole side of comparisons that are conjuncts of requires, with a concrete
+  other side; any other use, or a guard value left in the state, makes the enumeration not
+  applicable. The values that satisfy the recorded comparisons give calls that do not revert
+  and reach the same state; the others revert. One value stands for all.
+* Lemma 3. A reverting call leaves the state with the flag set, whatever its arguments
+  (`Interpreter.step`): the modality is then evaluated there, not false. So `exists v . << m(v)
+  >> psi` holds iff some vector of the finite set (bounded arguments over their intervals,
+  guards at one value, addresses and booleans over their domains) gives a call that does not
+  revert and a state where psi holds, or psi holds at the flagged state and some call reverts
+  (an argument above its bound, a guard that violates a comparison, or an observed revert).
+
+The evaluation is three-valued (`Enumerator`): None where the enumeration does not apply or
+exceeds its limit of runs of the interpreter (KINDHML_ENUM_CASES, 100,000 for each outermost
+enumerated call). The connectives and the finite quantifiers combine the values as in Kleene's
+logic, so a pair (a, b) whose existential exceeds the limit does not hide another pair at
+which the property is false. A division by zero in the formula (unspecified in the encoding)
+also gives None. The verdict trusts the reference interpreter for the calls of the formula;
+the fuzzer already computes its states with it.
+
+At the states of E10: int Liquidation_attack_any true at s1 (98 runs) and false at s2 (1,680
+runs, 0.03 s); a brute force over all amounts in -1..4 at s2 (452,965 sequences) agrees.
+Tests: `tests/test_enumeration.py` (agreement with the bounded evaluation over a domain that
+covers the bounds, calldataargs, the domain of an int variable for a uint parameter, the
+moves of quantifiers, no answer where a lemma does not apply, the limit).

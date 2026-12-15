@@ -144,10 +144,15 @@ class Interpreter:
             raise Revert
         env = {"sender": tx.sender, "value": tx.value, "this": c.name, "args": dict(tx.args)}
         for x in p.params:
-            if x.type == S.UINT and tx.args[x.name] < 0:
+            if x.type == S.UINT and self.negative(tx.args[x.name]):
                 raise Revert
         self.exec(p.body, st, env)
         return st
+
+    def negative(self, v) -> bool:
+        """v < 0, for a value of a uint parameter or field (a hook: the runs of
+        `enumeration.py` with symbolic arguments record it as a constraint)."""
+        return v < 0
 
     @staticmethod
     def send(st: State, src: str, dst: str, amount: int):
@@ -178,7 +183,7 @@ class Interpreter:
             vt = t.value if isinstance(t, S.MapType) else t
             key = self.eval(s.key, st, env) if s.key is not None else None
             v = self.eval(s.value, st, env)
-            if vt == S.UINT and v < 0:
+            if vt == S.UINT and self.negative(v):
                 raise Revert
             if key is None:
                 st.fields[(c, s.target)] = v
@@ -204,7 +209,7 @@ class Interpreter:
                 raise Revert
             if not st.constructed[c.name]:
                 raise Revert
-            if any(x.type == S.UINT and args[x.name] < 0 for x in p.params):
+            if any(x.type == S.UINT and self.negative(args[x.name]) for x in p.params):
                 raise Revert
             self.exec(p.body, st, {"sender": caller, "value": value, "this": c.name,
                                    "args": args})

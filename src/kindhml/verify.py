@@ -28,6 +28,7 @@ from .cutoff import Cutoff, OutOfFragment, Scanner, idle_users
 from . import direct
 from . import witness
 from . import chains
+from . import enumeration
 from . import extend
 from .fuzz import Fuzzer, has_witness, locations, weakened as fuzz_weakened
 from .invariants import (UNGUARDED, Checks, describe_state, final_values, python_constant,
@@ -1323,15 +1324,31 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
     # whether the exact checks go to z3 directly: [tried, applicable]; tried false until the
     # first exact check, applicable false once one is outside the fragment
     direct_concrete = [numeric, False]
+    # the property with its quantifiers moved for the exact checks by enumeration
+    # (`enumeration.py`: integer programs, existentials over the arguments of calls); None if
+    # they do not apply
+    enum_formula = enumeration.prepare(program, prop)
 
     def exact(checks: Checks, literal: L.LExpr, budget: float,
               kept: Optional[dict] = None) -> Tuple[str, str]:
         """The property at a concrete state (a record literal), exactly: (status, solver), the
-        status "invalid" if it is false there. With an existential over numbers, z3 directly
-        first (`_direct_concrete`), then Kind 2 with the time left. Its Kind 2 program is
-        kept in `kept`, if given, for a later check of the same state."""
+        status "invalid" if it is false there. At a state of the interpreter
+        (`kept["state"]`) and with calls whose arguments the enumeration covers
+        (`enumeration.py`), a quick enumeration first. Then, with an existential over numbers,
+        z3 directly (`_direct_concrete`); if undecided, the full enumeration; then Kind 2 with
+        the time left. Its Kind 2 program is kept in `kept`, if given, for a later check of the
+        same state."""
         end = time.time() + budget
         status, s = "inapplicable", ""
+        state = kept.get("state") if kept is not None else None
+        enum = enum_formula is not None and state is not None
+        if enum:
+            # a few runs of the interpreter first: they decide most states at once
+            r, _ = enumeration.evaluate(enum_formula, checks.enc.system, state,
+                                        deadline=end, limit=enumeration.QUICK_CASES,
+                                        total=enumeration.QUICK_CASES)
+            if r is not None:
+                return ("valid" if r else "invalid"), "enumeration"
         if direct_concrete[0]:
             # decided checks take 1-2 s on the AMM; an undecided one must not take the
             # time of the next candidates (amm_real_v4 Sandwich_slippage: 14 s, the whole
@@ -1340,6 +1357,15 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                                          min(budget * 3 / 4, DIRECT_EXACT_SECONDS))
             # the fragment does not depend on the state: no more translations
             direct_concrete[0] = direct_concrete[1] = status != "inapplicable"
+        if status not in ("valid", "invalid") and enum:
+            # the reference interpreter on finitely many argument vectors (Lemma 3 of
+            # `enumeration.py`), with half of the time left; undecided: as before, with the
+            # rest (where Kind 2 decides, an undecided enumeration took 33 s of each check on
+            # lending_int Liquidation_attack_any, and the row was lost, 2026-12-15)
+            r, _ = enumeration.evaluate(enum_formula, checks.enc.system, state,
+                                        deadline=time.time() + (end - time.time()) / 2)
+            if r is not None:
+                return ("valid" if r else "invalid"), "enumeration"
         left = end - time.time()
         # Kind 2 only outside the fragment: it decided none of these checks in our runs
         if status == "inapplicable" and left > 1:
@@ -1846,7 +1872,8 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                             # next round searches with it
                             cut_short = True
                             break
-                        kept = {"literal": state_literal(st, checks.enc.system, checks.enc)}
+                        kept = {"literal": state_literal(st, checks.enc.system, checks.enc),
+                                "state": st}
                         status, s = exact(checks, kept["literal"], left, kept)
                         if status == "invalid":
                             o = fuzz_found(txs, st, m, s)
@@ -1878,6 +1905,7 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                     if nxt.revert:
                         continue
                     kept = {"literal": state_literal(nxt, checks.enc.system, checks.enc),
+                            "state": nxt,
                             "method": "extend"}
                     if left <= 1:
                         # too late for its exact check: the fuzz task of the next round
