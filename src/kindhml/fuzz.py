@@ -57,6 +57,9 @@ MAX_STEPS = 12                  # transactions of a trace after the constructors
 GUIDED_TRIES = 20               # random transactions compared at each step of `guided`
 GUIDED_RANDOM = 0.2             # probability of a random step instead of the closest one
 MISMATCH = 5                    # distance between two different addresses or booleans
+# the constructors that reverted are tried again after a pass that constructed a contract
+# (`Fuzzer.traces`); off with KINDHML_FUZZ_CTOR_PASSES=0, for comparisons
+CTOR_PASSES = os.environ.get("KINDHML_FUZZ_CTOR_PASSES", "1") != "0"
 
 
 class _TooSlow(Exception):
@@ -185,7 +188,16 @@ class Fuzzer:
     def traces(self, stream: str = "traces") -> Iterator[Tuple[List[Tx], State]]:
         """The states of the next random trace of `stream`, each with the transactions that
         reach it: the constructors first, then up to 12 random transactions (reverted ones
-        left out)."""
+        left out).
+
+        The constructors are tried in passes over the contracts not yet constructed, in the
+        order of the source, with a few attempts each; a new pass follows one that constructed
+        a contract (`CTOR_PASSES`). A constructor may call a contract declared after it, and a
+        call to a contract not yet constructed reverts: on lending-amm, the constructor of the
+        AMM calls Lending, and with a single pass no trace constructed the AMM, so no state
+        reached the searches, the completion, the filter of the generated invariants or the
+        numeric witnesses (2026-12-13; found on these rows). When the first pass constructs
+        every contract, the draws are those of a single pass."""
         self._start(stream)
         amount = self.system.program.balance_type
         st = initial_state(self.system, {a: abs(self.number(amount))
@@ -193,15 +205,22 @@ class Fuzzer:
                            self.rnd.choice([0, 1, 10]))
         txs: List[Tx] = []
         yield list(txs), st
-        for c in self.system.contracts:
-            for _ in range(5):                  # a few attempts to construct c
-                tx = self.transaction(c, c.procs[0])
-                nxt = self.interp.step(st, tx)
-                if not nxt.revert:
-                    st = nxt
-                    txs.append(tx)
-                    yield list(txs), st
-                    break
+        pending = list(self.system.contracts)
+        while pending:
+            built = False
+            for c in list(pending):
+                for _ in range(5):              # a few attempts to construct c
+                    tx = self.transaction(c, c.procs[0])
+                    nxt = self.interp.step(st, tx)
+                    if not nxt.revert:
+                        st = nxt
+                        txs.append(tx)
+                        pending.remove(c)
+                        built = True
+                        yield list(txs), st
+                        break
+            if not (built and CTOR_PASSES):
+                break
         methods = [(c, p) for c, p in self.system.methods if p.name != S.CONSTRUCTOR]
         for _ in range(self.rnd.randint(1, MAX_STEPS)):
             if not methods:

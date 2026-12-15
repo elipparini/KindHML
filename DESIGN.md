@@ -543,6 +543,14 @@ or quarter), and the sender, with probability 0.2, among the users stored in add
 fields (an owner, an oracle): otherwise the procedures restricted to them almost never
 succeed (on the lending protocol, `accrue` was not called, and false candidate invariants
 such as `xr0 == 1` survived the filter).
+A trace starts with the constructors, in passes over the contracts not yet constructed (in the
+order of the source, a few attempts each), a new pass after one that constructed a contract: a
+constructor may call a contract declared after it, which reverts until that contract is
+constructed. With a single pass, on the lending protocol with an AMM as price oracle (the
+constructor of the AMM calls Lending), no trace constructed the AMM, so no state reached the
+searches, the completion, the filter of the generated invariants or the numeric witnesses
+(2026-12-13; found on these rows; `KINDHML_FUZZ_CTOR_PASSES=0` restores the single pass).
+When the first pass constructs every contract, the traces are those of a single pass.
 A counterexample to induction s* guides the search (`Fuzzer.guided`): after the constructors,
 at each step, of 20 random transactions that do not revert, the one whose state is closest to
 s* is taken (with probability 0.2 a random one). The distance is the sum of the differences of
