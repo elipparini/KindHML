@@ -1397,6 +1397,33 @@ state earlier: it becomes old^(d-1)(t) (before, old(old(t)) went above the state
 property, an encoding error). Only integer blocks and prefixes are instantiated. The two rows
 of the benchmark proved by numeric witnesses have int existentials, and are unchanged.
 
+Partial numeric witnesses (2026-12-14, `numwit.partial_instances`; switch
+KINDHML_PARTIAL_WITNESS). A block `forall ū . [P ->] exists ȳ . psi` of existentials over
+numbers (int or real) may be undecided by the solver with all of ȳ free, and decided with one
+of them fixed. A partial instance fixes one y to a term t and keeps the others: `forall ū .
+[P ->] exists ȳ\y . psi[y := t]`, which implies the property (introduction of the
+existential); for a uint y, it has the conjunct t >= 0. y is the first existential passed to
+the first modality of psi (the amount of the first call determines the states after it), else
+the first of the block. The terms, at most 8, in order: the guard terms of that parameter
+(Sect. 7.8) that fit the type of y, the scalar fields of the called contract, the map entries
+at the address universals, the other scalar fields. The proof task checks them after its
+attempts on the property in each round, at most 6 budgets of the round in all (z3 directly,
+else Kind 2): the pairs (instance, premise set) in turn, the sets of `Checks.premises` and then
+all the assumed invariants (switch KINDHML_PARTIAL_ALL_PREMISES), each check with its own
+budget, from the first one (4 s) and doubled after each cycle over the pairs (the budget of
+the rounds has grown while Houdini ran). A proof of an instance proves the property; a refuted
+pair drops the pairs of its instance with that set and the smaller ones; on an exact side, a
+set that refuted the property drops the pairs with its subsets (the same free state refutes
+every instance). Designed on lending-amm (real) Liquidation_attack_exists, where no check of
+the property was decided and the instance x := AMM.r1 (the amount of the first swap) was
+proved in 0.9 s with all the assumed invariants, in 93 s and not at all with the two sets of
+`Checks.premises` (2026-12-13). In the tool, the instance is proved on the exact sides with
+2-4 users (1-7 s), not on the parameterized side (unknown in 120 s with each set), so that row
+stays open. A short first cycle before the first attempts after Houdini (switch
+KINDHML_PARTIAL_FIRST, off) decided no row and delayed false rows by up to 72 s. In the chain
+rounds (Sect. 7.9), an undecided chain instance adds its partial instances, checked from the
+next round on.
+
 ### 7.9 Instances of a chain of existentials over methods (2026-10-25)
 
 `forall xs . premise -> exists f1 args1 ... fk argsk . << s : C.f1(args1) >> ... << s :

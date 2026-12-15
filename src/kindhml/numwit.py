@@ -29,6 +29,7 @@ names are unique within a property (`typecheck`).
 from __future__ import annotations
 
 import itertools
+import os
 import random
 from dataclasses import replace
 from typing import Dict, List, Optional, Tuple
@@ -284,6 +285,124 @@ def instances(program: S.Program, prop: S.Property, fuzzer,
             body = replace(q, body=body)
         text = ", ".join(f"{y} := {pretty.expr(closed[y])}" for y in ys)
         out.append((text, S.Property(f"{prop.name}__n{len(out)}", body, None, prop.pos)))
+        if len(out) >= limit:
+            break
+    return out
+
+
+# ------------------------------------------------------------ partial instances (2026-12-14)
+
+# the partial instances of a property (`partial_instances`); off with
+# KINDHML_PARTIAL_WITNESS=0, for comparisons
+PARTIAL = os.environ.get("KINDHML_PARTIAL_WITNESS", "1") != "0"
+MAX_PARTIAL = 8
+
+
+def partial_site(formula: S.Expr) -> Optional[Tuple[List[S.Quant], Optional[S.Expr],
+                                                    List[S.Quant], S.Expr]]:
+    """`forall ū . [P ->] exists ȳ . psi`, with ū of any type and ȳ (at least one) numbers:
+    the universals, the premise P (or None), the block ȳ and psi; None otherwise."""
+    univ: List[S.Quant] = []
+    e = formula
+    while isinstance(e, S.Quant) and e.kind == "forall":
+        univ.append(e)
+        e = e.body
+    premise = None
+    if isinstance(e, S.BinOp) and e.op == "->":
+        premise, e = e.left, e.right
+    block: List[S.Quant] = []
+    while isinstance(e, S.Quant) and e.kind == "exists" and S.is_num(e.type):
+        block.append(e)
+        e = e.body
+    return (univ, premise, block, e) if block else None
+
+
+def _first_modal(e: S.Expr) -> Optional[S.Modal]:
+    """The first modality of e not under another one (left first, through connectives and
+    quantifiers): its call starts from the state of e."""
+    if isinstance(e, S.Modal):
+        return e
+    if isinstance(e, S.Quant):
+        return _first_modal(e.body)
+    if isinstance(e, S.BinOp) and e.op in ("&&", "||", "->"):
+        return _first_modal(e.left) or _first_modal(e.right)
+    if isinstance(e, S.UnOp) and e.op == "!":
+        return _first_modal(e.arg)
+    return None
+
+
+def partial_instances(program: S.Program, prop: S.Property,
+                      limit: int = MAX_PARTIAL) -> List[Tuple[str, S.Property]]:
+    """Instances of `prop` = `forall ū . [P ->] exists ȳ . psi` (`partial_site`) that fix one
+    existential y of the block to a term t of the state and keep the others:
+    `forall ū . [P ->] exists ȳ\\y . psi[y := t]`. An instance implies the property (the
+    introduction of the existential), so its proof is one of the property.
+
+    y is the first existential passed as an argument to the first modality of psi (the amount
+    of the first call determines the states after it), else the first of the block. The terms,
+    in this order, at most `limit`: the guard terms of that parameter in the called procedure
+    (`witness.guard_terms`); the scalar fields of the called contract; the entries of the maps
+    at the address variables of ū; the other scalar fields; each of a type that fits y
+    (`witness._fits`). On lending-amm Liquidation_attack_exists (real), z3 decides no check of
+    the property (x and v existential, the amount of the first swap and of the liquidation),
+    while with x := AMM.r1 it proves the instance in 0.9 s, finding v itself (2026-12-13;
+    found on these rows). The values of t at sampled states are not used: the solver decides.
+    For a uint y, the instance has the conjunct t >= 0, as in `instances`."""
+    if not PARTIAL:
+        return []
+    found = partial_site(prop.formula)
+    if found is None:
+        return []
+    from . import witness                   # noqa: E402 (witness imports fuzz)
+    univ, premise, block, psi = found
+    ys = [q.var for q in block]
+    y, modal, param = ys[0], None, None
+    m = _first_modal(psi)
+    if m is not None and isinstance(m.proc, S.ProcConst):
+        for k, a in enumerate(m.args):
+            if isinstance(a, S.QVar) and a.name in ys:
+                y, modal = a.name, m
+                params = program.contract(m.proc.contract).proc(m.proc.proc).params
+                param = params[k] if k < len(params) else None
+                break
+    ty = next(q.type for q in block if q.var == y)
+    scope = [q.var for q in univ if q.type == S.ADDRESS]
+    called = modal.proc.contract if modal is not None else None
+    terms: List[S.Expr] = []
+    if param is not None:
+        proc = program.contract(called).proc(modal.proc.proc)
+        # typed for the parameter: kept if they fit y too (an int parameter may get a uint y)
+        terms += [t for t in witness.guard_terms(program, proc, param, modal.sender, scope)
+                  if witness._fits(witness._type(program, t, scope), ty)]
+    scalars = [(c.name, f) for c in program.contracts for f in c.fields
+               if not isinstance(f.type, S.MapType) and witness._fits(f.type, ty)]
+    terms += [S.Field(c, f.name) for c, f in scalars if c == called]
+    terms += [S.Index(S.Field(c.name, f.name), S.QVar(a, S.ADDRESS))
+              for c in program.contracts for f in c.fields
+              if isinstance(f.type, S.MapType) and witness._fits(f.type.value, ty)
+              for a in scope]
+    terms += [S.Field(c, f.name) for c, f in scalars if c != called]
+    out: List[Tuple[str, S.Property]] = []
+    seen: set = set()
+    for t in terms:
+        text = f"{y} := {pretty.expr(t)}"
+        if text in seen or _uses(t, set(ys)):
+            continue
+        seen.add(text)
+        try:
+            body = _substitute(psi, {y: t})
+        except ValueError:
+            continue
+        if ty == S.UINT:                # the domain of a uint y: its term is a natural
+            body = S.BinOp("&&", S.BinOp(">=", t, S.IntLit(0)), body)
+        for q in reversed(block):
+            if q.var != y:
+                body = replace(q, body=body)
+        if premise is not None:
+            body = S.BinOp("->", premise, body)
+        for q in reversed(univ):
+            body = replace(q, body=body)
+        out.append((text, S.Property(f"{prop.name}__p{len(out)}", body, None, prop.pos)))
         if len(out) >= limit:
             break
     return out

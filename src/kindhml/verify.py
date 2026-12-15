@@ -251,6 +251,18 @@ PENDING_TRIES = 2                   # and the rounds in which each is checked ag
 PENDING_SHARE = 0.5                 # at most this part of a fuzz window, the rest searches
 KIND2_LARGE = 4_000_000             # characters: a large program of Kind 2 (`_rounds`)
 KIND2_SHARE = 4                     # without a time limit, Kind 2 gets 4 budgets per round
+# the partial instances of a property get at most this many budgets per round of the proof
+# task, after the attempts on the property (`_rounds`, `partial_round`): as many as the direct
+# checks of the property with two premise sets
+PARTIAL_SHARE = 6
+# the partial instances are also checked with all the assumed invariants as premises, after the
+# sets of `Checks.premises` (`_rounds`, `partial_round`); off with
+# KINDHML_PARTIAL_ALL_PREMISES=0, for comparisons
+PARTIAL_ALL_PREMISES = os.environ.get("KINDHML_PARTIAL_ALL_PREMISES", "1") != "0"
+# a short first cycle of the partial instances before the first attempts on the property after
+# Houdini (`_rounds`), with KINDHML_PARTIAL_FIRST=1. Off by default: it decided no row, and
+# cost 40-75 s on false rows (amm Sandwich_slippage, runs s3reg and s3ctl, 2026-12-14)
+PARTIAL_FIRST = os.environ.get("KINDHML_PARTIAL_FIRST", "0") != "0"
 INVGEN_SECONDS = 2.0                # random testing that filters the generated invariants
 STUCK_AFTER = 16.0                  # Houdini drops generated candidates undecided after this
 # and the candidates of the file after this: otherwise a step that no solver decides keeps
@@ -784,6 +796,7 @@ def _chain_rounds(program: S.Program, prop: S.Property, sh: chains.Shape, contex
     weak = S.Property(prop.name + "__premise", fuzz_weakened(prop.formula), None, prop.pos)
     weak_open = True                    # the weakened property: checked once per round
     undecided: List[Tuple[str, S.Property]] = []    # instances checked again, with more time
+    expanded: set = set()               # the instances whose partial instances were added
     exhausted = False
     budget, first = FIRST_BUDGET, True
     while weak_open or undecided or not exhausted:
@@ -822,6 +835,18 @@ def _chain_rounds(program: S.Program, prop: S.Property, sh: chains.Shape, contex
                 weak_open = status == "unknown"
             elif status == "unknown":
                 undecided.append((text, inst))
+                if inst.name not in expanded:
+                    # its partial instances (`numwit.partial_instances`), checked from the
+                    # next round on: on lending-amm (real) Liquidation_attack_any, z3 needs the
+                    # amount of the first call fixed (2026-12-13; found on these rows)
+                    expanded.add(inst.name)
+                    try:
+                        parts = numwit.partial_instances(program, inst)
+                    except (KindHMLError, NotImplementedError, ValueError, TypeError,
+                            KeyError, IndexError, RecursionError):
+                        parts = []
+                    undecided += [(f"{text}, {ptext}", p) for ptext, p in parts]
+                    expanded.update(p.name for _, p in parts)
             if st is not None:
                 try:
                     search.add(st, system)
@@ -1356,6 +1381,13 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
     premises: List[List[str]] = []
     witnesses: List[list] = []          # the maps of the witness premises of each premise set
     attempts: Optional[List[tuple]] = None
+    # the checks of the partial instances of the property (`numwit.partial_instances`), once
+    # Houdini has ended: [instance index, description, instance, premise set, set index];
+    # None until made
+    partial: Optional[List[list]] = None
+    partial_next = 0                    # the next one to check (in turn, across rounds)
+    partial_budget = FIRST_BUDGET       # the budget of each check (doubled after each cycle)
+    refuted_sets: List[set] = []        # premise sets under which the property was refuted
     # while Houdini runs: (premise sets, witness maps, attempts) on the lemmas only, without
     # its invariants (`early_proof`); None until made
     early: Optional[Tuple[List[List[str]], List[list], List[tuple]]] = None
@@ -1482,6 +1514,87 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 todo[:] = [x for x in todo if x[2] != w or not (strongest or x[0] == i)]
         return None
 
+    def partial_round(b: float) -> Optional[Outcome]:
+        """The partial instances of the property (`numwit.partial_instances`), at most
+        PARTIAL_SHARE budgets `b` in all, after the attempts on the property of each round
+        (with `PARTIAL_FIRST`, also once with b = 3 FIRST_BUDGET before the first attempts
+        after Houdini). Each
+        instance is checked with each of its premise sets (those of `Checks.premises`, then all
+        the assumed invariants, `PARTIAL_ALL_PREMISES`), the pairs in turn from where the last
+        round stopped; each check gets `partial_budget` (z3 directly: 3 times that), which
+        starts at FIRST_BUDGET and doubles after each cycle over the pairs, at most `b`. A
+        refuted check drops the pairs of its instance with that set and the smaller ones (fewer
+        premises refute it too); an undecided one stays. On an exact side, a set that refuted
+        the property drops the pairs with its subsets. A proof of an instance is one of the
+        property, which it implies; a refuted instance says nothing about the property.
+
+        On lending-amm (real) Liquidation_attack_exists, no check of the property was decided,
+        while its instance with the amount of the first swap fixed was proved: in 0.9 s with
+        all the 24 assumed invariants, in 93 s with the 22 of the first set of
+        `Checks.premises`, not in 120 s with the 23 of the second; and Houdini ended late, when
+        the budget of the rounds was already large (2026-12-13 and 12-14; found on these
+        rows)."""
+        nonlocal partial, partial_next, partial_budget
+        if partial is None:
+            partial = []
+            try:
+                found = numwit.partial_instances(program, prop) if numeric else []
+            except (OutOfFragment, KindHMLError, NotImplementedError, ValueError, TypeError,
+                    KeyError, IndexError, RecursionError):
+                found = []
+            every = invs.assumed()
+            for k, (text, inst) in enumerate(found):
+                prem = invs.checks.premises(inst, every)
+                if PARTIAL_ALL_PREMISES and every and sorted(every) not in [sorted(x)
+                                                                           for x in prem]:
+                    prem = prem + [list(every)]
+                partial += [[k, text, inst, x, i] for i, x in enumerate(prem)]
+        # a premise set under which the property was refuted (with the users of this exact
+        # side) refutes every instance, which implies it, and so does each of its subsets:
+        # such pairs are dropped
+        kept = [x for x in partial if not any(set(x[3]) <= r for r in refuted_sets)]
+        if len(kept) < len(partial):
+            partial, partial_next = kept, 0
+        end = time.time() + PARTIAL_SHARE * b
+        while partial:
+            left = end - time.time()
+            if deadline is not None:
+                left = min(left, deadline - time.time())
+            if left <= 1:
+                break
+            if partial_next >= len(partial):
+                partial_next = 0
+                partial_budget *= 2
+            k, text, inst, prem, i = partial[partial_next]
+            pb = min(partial_budget, b)
+            try:
+                u = max(1, invs.checks.property_count(prem, inst)) if ghost else users
+            except OutOfFragment:
+                status, u, s = "invalid", users, ""      # not checked: dropped
+            else:
+                checks_u = invs.checks_for(u)
+                key = ("partial", text, u, i)
+                status, _, s, _ = _direct_check(checks_u, inst, prem, [], min(3 * pb, left),
+                                                direct_cases, key)
+                if status == "inapplicable":
+                    if key not in programs:
+                        programs[key] = checks_u.property_check(inst, prem)
+                    lus, names = programs[key]
+                    status, _, s = _free_run(lus, names, min(pb, left), free_solvers)
+            if status == "valid":
+                o = scoped(_valid(prop, "invariants", time.time() - start, s),
+                           max(invs.users, u), u)
+                o.scope += f"; for the instance {text} of {prop.name}"
+                return o
+            if status == "invalid":
+                # the pairs of instance k with set index <= i: contiguous, up to this one
+                gone = sum(1 for x in partial if x[0] == k and x[4] <= i)
+                partial = [x for x in partial if not (x[0] == k and x[4] <= i)]
+                partial_next += 1 - gone
+            else:
+                partial_next += 1
+        return None
+
     def lane_done() -> bool:
         """Whether no task of the lane can decide any more."""
         houdini, proofs = invs.proved is not None, invs.proved is not None and not proof_open
@@ -1592,6 +1705,15 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 if attempts is None:
                     premises = invs.checks.premises(prop, invs.assumed())
                     witnesses, attempts = attempts_on(premises)
+                    if numeric and PARTIAL_FIRST:
+                        # a short first cycle of the partial instances, before the first
+                        # attempts on the property, whose budget has grown while Houdini ran
+                        # (on lending-amm (real) Liquidation_attack_exists: 384 s, and the
+                        # partial round after the attempts was never reached in 1200 s;
+                        # 2026-12-14, found on this row)
+                        o = partial_round(3 * FIRST_BUDGET)
+                        if o is not None:
+                            return o
                 for a in list(attempts):
                     if a not in attempts:
                         continue
@@ -1633,6 +1755,8 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                         # fewer premises refute it too: after the strongest, no attempt of
                         # this kind is left
                         strongest = i == len(premises) - 1
+                        if not ghost:       # the same users in the checks of the instances
+                            refuted_sets.append(set(premises[i]))
                         attempts = [x for x in attempts
                                     if x[2] != w or not (strongest or x[0] == i)]
                         proof_open = bool(attempts)
@@ -1669,6 +1793,11 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                                 lane.publish({"target_users": u, "guide": guide,
                                               "inputs": inputs, "cti": last.cti,
                                               "direct": direct_concrete[1]})
+                if proof_open and numeric:
+                    # the property is still open: its partial instances
+                    o = partial_round(budget)
+                    if o is not None:
+                        return o
             elif task == "fuzz":
                 deadline_fuzz = time.time() + b
                 targets = context.get(("witness targets", prop.name))
