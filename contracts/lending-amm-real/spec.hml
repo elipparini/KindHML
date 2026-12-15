@@ -1,0 +1,160 @@
+// Notation in the comments: H(a) is the health of a in Lending,
+//   (Lending.c0[a] + Lending.c1[a] * Lending.p1) * 0.8 >= Lending.debt[a],
+// and NW(a) its net worth, with the tokens valued at the price of Lending,
+//   Tokens.t0[a] + Tokens.t1[a] * Lending.p1 + Lending.c0[a] + Lending.c1[a] * Lending.p1
+//   - Lending.debt[a].
+
+// ------------------------------------------------------------------ invariants
+invariant Nonnegative {
+    (forall u : address . Tokens.t0[u] >= 0 && Tokens.t1[u] >= 0 && Lending.c0[u] >= 0
+                          && Lending.c1[u] >= 0 && Lending.debt[u] >= 0)
+    && Lending.res0 >= 0 && Lending.p1 > 0 && AMM.r0 > 0 && AMM.r1 > 0
+}
+
+// The price of Lending is the spot price of the AMM.
+invariant Spot_price {
+    Lending.p1 * AMM.r1 == AMM.r0
+}
+
+// The reserves of the AMM and of Lending are held in Tokens (donations may exceed them).
+invariant Reserves_backed {
+    Tokens.t0[AMM] >= AMM.r0 && Tokens.t1[AMM] >= AMM.r1
+    && Tokens.t0[Lending] >= Lending.res0 && Tokens.t1[Lending] >= sum(Lending.c1)
+}
+
+// ------------------------------------------------------------------ properties
+// No call of Lending by another user makes a healthy user unhealthy: only the AMM sets the
+// price.
+property Health_non_interference_lending {
+    forall a : address . forall b : address .
+    forall f : method . forall args : calldataargs .
+    (is_EOA(a) && a != b
+     && (Lending.c0[a] + Lending.c1[a] * Lending.p1) * 0.8 >= Lending.debt[a]) ->
+    << b : Lending.f(args) >> (Lending.c0[a] + Lending.c1[a] * Lending.p1) * 0.8 >= Lending.debt[a]
+}
+
+// The same for the calls of the AMM. False: a sale of T1 lowers the price of T1.
+property Health_non_interference_amm {
+    forall a : address . forall b : address .
+    forall f : method . forall args : calldataargs .
+    (is_EOA(a) && a != b
+     && (Lending.c0[a] + Lending.c1[a] * Lending.p1) * 0.8 >= Lending.debt[a]) ->
+    << b : AMM.f(args) >> (Lending.c0[a] + Lending.c1[a] * Lending.p1) * 0.8 >= Lending.debt[a]
+}
+
+// No call of another user decreases the tokens of a user (only the AMM and Lending can move
+// the tokens of others, and they move those of the sender).
+property No_theft {
+    forall u : address . forall b : address .
+    forall f : method . forall g : method . forall h : method . forall args : calldataargs .
+    (is_EOA(u) && u != b) ->
+    (<< b : Tokens.f(args) >>
+        (Tokens.t0[u] >= old(Tokens.t0[u]) && Tokens.t1[u] >= old(Tokens.t1[u])))
+    && (<< b : AMM.g(args) >>
+        (Tokens.t0[u] >= old(Tokens.t0[u]) && Tokens.t1[u] >= old(Tokens.t1[u])))
+    && (<< b : Lending.h(args) >>
+        (Tokens.t0[u] >= old(Tokens.t0[u]) && Tokens.t1[u] >= old(Tokens.t1[u])))
+}
+
+// Deposits, redeems, borrows and repays do not change the net worth of a user.
+property Net_worth_preserved {
+    forall a : address . forall b : address . forall f : method . forall args : calldataargs .
+    (is_EOA(a)
+     && (f == Lending.deposit0 || f == Lending.redeem0 || f == Lending.deposit1
+         || f == Lending.redeem1 || f == Lending.borrow || f == Lending.repay)) ->
+    << b : Lending.f(args) >>
+        Tokens.t0[a] + Tokens.t1[a] * Lending.p1 + Lending.c0[a] + Lending.c1[a] * Lending.p1
+        - Lending.debt[a] ==
+        old(Tokens.t0[a] + Tokens.t1[a] * Lending.p1 + Lending.c0[a] + Lending.c1[a] * Lending.p1
+            - Lending.debt[a])
+}
+
+// Selling x tokens T1 and then buying them back restores the wallet of the user and the
+// price of Lending (the AMM has no fees).
+property Swap_round_trip {
+    forall a : address . forall x : real .
+    << a : AMM.swap1(x, 0) >>
+        (lastReverted ||
+         << a : AMM.swap0(AMM.out0, 0) >>
+            (Tokens.t0[a] == old(old(Tokens.t0[a])) && Tokens.t1[a] == old(old(Tokens.t1[a]))
+             && Lending.p1 == old(old(Lending.p1))))
+}
+
+// Liquidation attack through the AMM, with an explicit strategy. a sells to the AMM as many T1
+// as its reserve (the price of T1 falls to a quarter, and b becomes unhealthy), liquidates v,
+// an eighth of the shortfall of b, and buys back the T1 sold (the price is restored). The net
+// worth of a grows by 3.4 * v. The premises: b is healthy, but not at a quarter of the price;
+// a holds enough tokens.
+property Liquidation_attack {
+    forall a : address . forall b : address .
+    (is_EOA(a) && is_EOA(b) && a != b
+     && Tokens.t1[a] >= AMM.r1 && Tokens.t0[a] >= Lending.debt[b]
+     && Lending.c1[b] > 0 && Lending.c0[b] == 0
+     && Lending.debt[b] <= 0.8 * Lending.c1[b] * Lending.p1
+     && Lending.debt[b] > 0.2 * Lending.c1[b] * Lending.p1) ->
+    << a : AMM.swap1(AMM.r1, 0) >>
+    << a : Lending.liquidate(b, (Lending.debt[b] - 0.8 * Lending.c1[b] * Lending.p1) / 8) >>
+    << a : AMM.swap0(AMM.out0, 0) >>
+        Tokens.t0[a] + Tokens.t1[a] * Lending.p1 + Lending.c0[a] + Lending.c1[a] * Lending.p1
+        - Lending.debt[a] >
+        old(old(old(Tokens.t0[a] + Tokens.t1[a] * Lending.p1 + Lending.c0[a]
+                    + Lending.c1[a] * Lending.p1 - Lending.debt[a])))
+}
+
+// The same, with the amounts of the first two calls quantified.
+property Liquidation_attack_exists {
+    forall a : address . forall b : address .
+    (is_EOA(a) && is_EOA(b) && a != b
+     && Tokens.t1[a] >= AMM.r1 && Tokens.t0[a] >= Lending.debt[b]
+     && Lending.c1[b] > 0 && Lending.c0[b] == 0
+     && Lending.debt[b] <= 0.8 * Lending.c1[b] * Lending.p1
+     && Lending.debt[b] > 0.2 * Lending.c1[b] * Lending.p1) ->
+    exists x : real . exists v : real .
+    << a : AMM.swap1(x, 0) >> << a : Lending.liquidate(b, v) >> << a : AMM.swap0(AMM.out0, 0) >>
+        Tokens.t0[a] + Tokens.t1[a] * Lending.p1 + Lending.c0[a] + Lending.c1[a] * Lending.p1
+        - Lending.debt[a] >
+        old(old(old(Tokens.t0[a] + Tokens.t1[a] * Lending.p1 + Lending.c0[a]
+                    + Lending.c1[a] * Lending.p1 - Lending.debt[a])))
+}
+
+// The same, without a given strategy: some call of the AMM, then of Lending, then of the AMM
+// increases the net worth of a.
+property Liquidation_attack_any {
+    forall a : address . forall b : address .
+    (is_EOA(a) && is_EOA(b) && a != b
+     && Tokens.t1[a] >= AMM.r1 && Tokens.t0[a] >= Lending.debt[b]
+     && Lending.c1[b] > 0 && Lending.c0[b] == 0
+     && Lending.debt[b] <= 0.8 * Lending.c1[b] * Lending.p1
+     && Lending.debt[b] > 0.2 * Lending.c1[b] * Lending.p1) ->
+    exists f1 : method . exists args1 : calldataargs .
+    exists f2 : method . exists args2 : calldataargs .
+    exists f3 : method . exists args3 : calldataargs .
+    << a : AMM.f1(args1) >> << a : Lending.f2(args2) >> << a : AMM.f3(args3) >>
+        Tokens.t0[a] + Tokens.t1[a] * Lending.p1 + Lending.c0[a] + Lending.c1[a] * Lending.p1
+        - Lending.debt[a] >
+        old(old(old(Tokens.t0[a] + Tokens.t1[a] * Lending.p1 + Lending.c0[a]
+                    + Lending.c1[a] * Lending.p1 - Lending.debt[a])))
+}
+
+// Defence against liquidation, with an explicit strategy: repay the whole debt.
+property Liquidation_defence {
+    forall a : address .
+    (is_EOA(a) && (Lending.c0[a] + Lending.c1[a] * Lending.p1) * 0.8 < Lending.debt[a]
+     && Tokens.t0[a] >= Lending.debt[a]) ->
+    << a : Lending.repay(Lending.debt[a]) >>
+        forall b : address . forall v : real . << b : Lending.liquidate(a, v) >> lastReverted
+}
+
+// A borrower is healthy after borrowing.
+property Borrow_safe {
+    forall a : address . forall v : real .
+    << a : Lending.borrow(v) >>
+        (lastReverted || (Lending.c0[a] + Lending.c1[a] * Lending.p1) * 0.8 >= Lending.debt[a])
+}
+
+// Only unhealthy users can be liquidated.
+property Liquidation_only_unhealthy {
+    forall a : address . forall b : address . forall v : real .
+    ((Lending.c0[b] + Lending.c1[b] * Lending.p1) * 0.8 >= Lending.debt[b]) ->
+    << a : Lending.liquidate(b, v) >> lastReverted
+}

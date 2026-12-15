@@ -199,7 +199,9 @@ def test_trans_kind2(path):
         name = f"case{i}"
         main.properties.append((name, prop))
         cases[name] = (st, tx, expected)
-    out = kind2.run(prog.render(), timeout=60,
+    # 300 s: the test takes about 71 s on each lending-amm file (three contracts; server,
+    # 2026-12-15) and a few seconds on the others
+    out = kind2.run(prog.render(), timeout=300,
                     extra_args=["--lus_main", "checks", "--enable", "BMC", "--enable", "IND"])
     assert not out.errors, out.errors
     statuses = {p.name: p.status for p in out.properties}

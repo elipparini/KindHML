@@ -1,0 +1,15 @@
+contract,property,expected,note
+lending_amm_int.sol,Nonnegative,true,
+lending_amm_int.sol,Spot_price,true,the AMM pushes its price whenever its reserves change.
+lending_amm_int.sol,Reserves_backed,true,
+lending_amm_int.sol,Health_non_interference_lending,true,only the AMM sets the price.
+lending_amm_int.sol,Health_non_interference_amm,false,a sale of T1 to the AMM lowers the price of T1.
+lending_amm_int.sol,No_theft,true,
+lending_amm_int.sol,Net_worth_preserved,true,
+lending_amm_int.sol,Swap_round_trip,false,"rounding (e.g. r0 = r1 = 1, x = 1: the swap pays nothing, and the swap back of 0 reverts)."
+lending_amm_int.sol,Liquidation_attack,false,"rounding (e.g. r0 = 2, r1 = 1, c1[b] = debt[b] = 1: the shortfall rounds the liquidation to 0, which reverts; the swaps restore the state)."
+lending_amm_int.sol,Liquidation_attack_exists,false,"rounding (e.g. r0 = 2, r1 = 1, c1[b] = debt[b] = 1, a holds one T0 and one T1: after the only sale (x = 1, p1 = 500), the liquidation of 1 seizes 2 > c1[b] and reverts)."
+lending_amm_int.sol,Liquidation_attack_any,false,"rounding (the state of Liquidation_attack_exists, with AMM.out0 == 0: no three calls of a increase its net worth)."
+lending_amm_int.sol,Liquidation_defence,true,repay the whole debt.
+lending_amm_int.sol,Borrow_safe,true,
+lending_amm_int.sol,Liquidation_only_unhealthy,true,

@@ -1,0 +1,15 @@
+contract,property,expected,note
+lending_amm_real.sol,Nonnegative,true,
+lending_amm_real.sol,Spot_price,true,the AMM pushes its price whenever its reserves change.
+lending_amm_real.sol,Reserves_backed,true,
+lending_amm_real.sol,Health_non_interference_lending,true,only the AMM sets the price.
+lending_amm_real.sol,Health_non_interference_amm,false,a sale of T1 to the AMM lowers the price of T1.
+lending_amm_real.sol,No_theft,true,
+lending_amm_real.sol,Net_worth_preserved,true,
+lending_amm_real.sol,Swap_round_trip,true,the AMM has no fees.
+lending_amm_real.sol,Liquidation_attack,true,"sell r1 tokens T1 (the price falls to a quarter), liquidate v (an eighth of the shortfall), buy back: the gain is 3.4 * v."
+lending_amm_real.sol,Liquidation_attack_exists,true,the strategy of Liquidation_attack.
+lending_amm_real.sol,Liquidation_attack_any,true,the strategy of Liquidation_attack.
+lending_amm_real.sol,Liquidation_defence,true,repay the whole debt.
+lending_amm_real.sol,Borrow_safe,true,
+lending_amm_real.sol,Liquidation_only_unhealthy,true,
