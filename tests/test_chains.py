@@ -107,3 +107,35 @@ def test_a_chain_on_two_contracts(monkeypatch):
     assert text == "set(set_0_q); liquidate(b, liquidate_1_v); set(set_2_q)"
     monkeypatch.setattr(chains, "MULTI", False)
     assert chains.shape(prop) is None
+
+
+@pytest.mark.kind2
+def test_a_true_chain_on_two_contracts_is_proved_by_an_instance():
+    program, _ = V.load(TWO)
+    o = V.verify(program, program.prop("Attack_any"), V.ANY, 300)
+    assert o.status == "valid", o.describe()
+
+
+def test_a_sequence_is_tried_again_with_other_address_arguments(monkeypatch):
+    """An instance is a sequence with the address arguments of its best sample (2026-12-14):
+    when a sample without a reverted call gives the sequence other address arguments, it is
+    tried again; with KINDHML_CHAINS_REVERTS=0, a sequence is tried once."""
+    program, _ = V.load(TWO)
+    prop = program.prop("Attack_any")
+    oracle = program.contract("Oracle").proc("set")
+    pool = {p.name: p for p in program.contract("Pool").procs}
+    env = {"a": "u1", "b": "u2"}
+
+    def first_two(reverts):
+        monkeypatch.setattr(chains, "REVERTS", reverts)
+        search = chains.Search(program, prop, chains.shape(prop))
+        i = search.seqs.index((oracle, pool["liquidate"], oracle))
+        search.wins[i] = 1
+        search.best[i] = ((False, 7), env, [{"q": 1}, {"b": "u1", "v": 1}, {"q": 1}])
+        texts = [search.next()[0]]
+        search.best[i] = ((True, 3), env, [{"q": 1}, {"b": "u2", "v": 1}, {"q": 1}])
+        texts.append(search.next()[0])
+        return texts
+    assert first_two(True) == ["set(set_0_q); liquidate(a, liquidate_1_v); set(set_2_q)",
+                               "set(set_0_q); liquidate(b, liquidate_1_v); set(set_2_q)"]
+    assert first_two(False)[1] != "set(set_0_q); liquidate(b, liquidate_1_v); set(set_2_q)"

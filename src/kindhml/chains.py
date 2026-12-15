@@ -18,9 +18,11 @@ assignment of xs where the premise holds (at most ENVS of them), a sequence gets
 margin of body (L - R for L > R) over K runs of its calls with sampled arguments (the numbers of the state, their halves
 and doubles, boundary values, `fuzz.boundaries`); the sequences are ranked by the number of
 states where the margin is positive, then by the sum of their ranks at each state (Borda: the
-margins of different states are not comparable). The next instance is the best sequence not
-tried, with the address arguments of its best sample. A counterexample of its proof is a new
-state, scored before the next choice (counterexample-guided, as CEGIS).
+margins of different states are not comparable). The next instance is the best sequence with
+the address arguments of its best sample, if that pair was not tried; a sample whose calls all
+run (none reverts) is better than one with a reverted call, which is no run of the chain
+(`REVERTS`, 2026-12-14). A counterexample of its proof is a new state, scored before the next
+choice (counterexample-guided, as CEGIS).
 
 Only the contract and the property are used: never another property (2026-10-25, with the
 user). On the 4 true `Liquidation_attack_any` rows, the first or second instance tried was
@@ -53,6 +55,10 @@ MAX_SEQUENCES = 20_000          # method sequences scored at most (procedures^k)
 # the calls of a chain on several contracts (`shape`); off with KINDHML_CHAINS_MULTI=0, for
 # comparisons
 MULTI = os.environ.get("KINDHML_CHAINS_MULTI", "1") != "0"
+# samples with a reverted call ranked below those without, and instances identified by their
+# sequence and address arguments (`Search.add`, `Search.next`); off with
+# KINDHML_CHAINS_REVERTS=0, for comparisons
+REVERTS = os.environ.get("KINDHML_CHAINS_REVERTS", "1") != "0"
 
 
 @dataclass
@@ -159,8 +165,9 @@ class Search:
         self.rnd = random.Random(seed)          # the generator of the current state (`add`)
         self.total = [0] * len(self.seqs)       # the sums of the ranks
         self.wins = [0] * len(self.seqs)        # the states with a positive margin
-        self.best: Dict[int, Tuple[int, dict, list]] = {}   # best rank, env, arguments
-        self.tried: set = set()
+        # the best sample of each sequence: (no call reverted, rank), env, arguments
+        self.best: Dict[int, Tuple[tuple, dict, list]] = {}
+        self.tried: set = set()                 # (sequence, address arguments) tried
         self.states = 0                         # the states given to `add`
 
     def envs(self, ev: FormulaEvaluator, st: State) -> List[dict]:
@@ -179,27 +186,34 @@ class Search:
     def add(self, st: State, system: System) -> int:
         """Scores the sequences at a new state; returns the number of assignments of the
         universals where the premise holds (0: the state is not used). The draws at the k-th
-        state come from a generator seeded by the seed and k, as in `fuzz.Fuzzer._start`."""
+        state come from a generator seeded by the seed and k, as in `fuzz.Fuzzer._start`.
+        With `REVERTS`, a sequence whose best sample has a reverted call ranks below those
+        whose best sample has none, and counts no win: such a run is not one of the chain,
+        whose modalities need calls that do not revert. Its margin is that of the other
+        calls; on the crafted two-contract pool (2026-12-14), the arguments of liquidate were
+        those of such runs, with the attacker as the borrower."""
         self.rnd = random.Random(f"{self.seed}:{self.states}")
         self.states += 1
         ev = FormulaEvaluator(system, range(-1, 4), max_records=fuzz.MAX_RECORDS, rnd=self.rnd)
         envs = self.envs(ev, st)
         for env in envs[:ENVS]:
             res = [(self._run(ev, st, env, seq), i) for i, seq in enumerate(self.seqs)]
-            res.sort(key=lambda r: (r[0][0] is not None, r[0][0] or 0))
-            for rank, ((g, args), i) in enumerate(res):
+            res.sort(key=lambda r: (r[0][0] is not None, r[0][2], r[0][0] or 0))
+            for rank, ((g, args, ran), i) in enumerate(res):
                 self.total[i] += rank
-                if g is not None and g > 0:
+                if g is not None and g > 0 and ran:
                     self.wins[i] += 1
-                if args is not None and rank > self.best.get(i, (-1,))[0]:
-                    self.best[i] = (rank, env, args)
+                if args is not None and (ran, rank) > self.best.get(i, ((False, -1),))[0]:
+                    self.best[i] = ((ran, rank), env, args)
         return len(envs)
 
     def _run(self, ev: FormulaEvaluator, st: State, env: dict, seq) -> tuple:
-        """The best margin of the sequence at (st, env) over K samples, and its arguments."""
-        best, best_args = None, None
+        """The best margin of the sequence at (st, env) over K samples, its arguments, and
+        whether no call of that sample reverted (always True without `REVERTS`); with
+        `REVERTS`, a sample without a reverted call is better than any with one."""
+        best, best_args, best_ran = None, None, False
         for _ in range(K):
-            hist, chosen = [st], []
+            hist, chosen, ran = [st], [], True
             try:
                 for c, m, p in zip(self.contracts, self.sh.chain, seq):
                     sender = ev.eval(m.sender, hist, env)
@@ -208,12 +222,13 @@ class Search:
                     tx = Tx(sender, c, (c, p.name), args,
                             ev.eval(m.value, hist, env), ev.eval(m.blocks, hist, env))
                     hist = [ev.interp.step(hist[0], tx)] + hist
+                    ran = ran and (not hist[0].revert or not REVERTS)
                 g = self._margin(ev, hist, env)
             except (KeyError, ZeroDivisionError, TypeError):
                 continue
-            if best is None or g > best:
-                best, best_args = g, chosen
-        return best, best_args
+            if best is None or (ran, g) > (best_ran, best):
+                best, best_args, best_ran = g, chosen, ran
+        return best, best_args, best_ran
 
     def _margin(self, ev: FormulaEvaluator, hist: list, env: dict):
         b = self.sh.body
@@ -253,15 +268,23 @@ class Search:
         return args
 
     def next(self) -> Optional[Tuple[str, S.Property]]:
-        """The instance of the best sequence not tried (description, property), or None."""
-        order = sorted((i for i in range(len(self.seqs)) if i not in self.tried),
-                       key=lambda i: (-self.wins[i], -self.total[i], i))
-        if not order:
-            return None
-        i = order[0]
-        self.tried.add(i)
-        _, env, args = self.best.get(i, (0, {}, None))
-        return self.instance(self.seqs[i], env, args)
+        """The instance of the best sequence not tried (description, property), or None.
+        With `REVERTS`, an instance is a sequence with the address arguments of its best
+        sample: a sequence is tried again when a new state gives it other ones."""
+        order = sorted(range(len(self.seqs)), key=lambda i: (-self.wins[i], -self.total[i], i))
+        for i in order:
+            _, env, args = self.best.get(i, (None, {}, None))
+            key = (i, self._addresses(i, env, args)) if REVERTS else i
+            if key not in self.tried:
+                self.tried.add(key)
+                return self.instance(self.seqs[i], env, args)
+        return None
+
+    def _addresses(self, i: int, env: dict, args: Optional[list]) -> tuple:
+        """The address arguments of the instance of sequence i (as in `instance`)."""
+        return tuple(pretty.expr(self._term(env, args[j][x.name] if args else NULL))
+                     for j, p in enumerate(self.seqs[i]) for x in p.params
+                     if x.type == S.ADDRESS)
 
     def instance(self, seq, env: dict, args: Optional[list]) -> Tuple[str, S.Property]:
         """The instance of the sequence: its address arguments those of `args` (as terms:

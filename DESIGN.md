@@ -1470,4 +1470,14 @@ provisional (measured on these rows only).
 Chains on several contracts (2026-12-14; switch KINDHML_CHAINS_MULTI). The modalities of a
 chain may call different contracts (lending-amm Liquidation_attack_any: a swap on the AMM, a
 liquidation on Lending, a swap back): the procedures of the i-th call come from its contract,
-and the sequences are the product of these lists.
+and the sequences are the product of these lists. Reverted samples (2026-12-14; switch
+KINDHML_CHAINS_REVERTS): in a sample in which a call reverts, that call leaves the state
+unchanged (with the flag set), so the sample does not run the strategy that the search looks
+for, but its margin is that of the other calls. It now ranks below every sample without a
+reverted call, and counts no win (a ranking only: the instances are still proved by the
+solvers); an instance is a sequence
+with the address arguments of its best sample, and a sequence is tried again when a new state
+gives it other address arguments. On the crafted `tests/contracts/chain/pool_two.sol`, every
+instance of liquidate had the attacker as the borrower, from reverted samples, and the search
+ended without a proof in 300 s; with the change, the property is proved
+(`tests/test_chains.py`).
