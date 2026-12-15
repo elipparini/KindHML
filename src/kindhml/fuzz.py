@@ -60,6 +60,9 @@ MISMATCH = 5                    # distance between two different addresses or bo
 # the constructors that reverted are tried again after a pass that constructed a contract
 # (`Fuzzer.traces`); off with KINDHML_FUZZ_CTOR_PASSES=0, for comparisons
 CTOR_PASSES = os.environ.get("KINDHML_FUZZ_CTOR_PASSES", "1") != "0"
+# new transactions drawn after a random transaction that reverted, at most, before the step is
+# given up (`Fuzzer.traces`); KINDHML_FUZZ_RETRIES=0: none, as before 2026-12-14
+RETRIES = int(os.environ.get("KINDHML_FUZZ_RETRIES", "4"))
 
 
 class _TooSlow(Exception):
@@ -190,6 +193,13 @@ class Fuzzer:
         reach it: the constructors first, then up to 12 random transactions (reverted ones
         left out).
 
+        A random transaction that reverts is replaced by a new one, up to `RETRIES` times,
+        before its step is given up. Most random transactions revert on contracts with many
+        requires: on lending-amm (int), 68% of the states with all contracts constructed had
+        no transaction after the constructors, none of 1.3 million satisfied the premise of the
+        liquidation attacks, and only 2,066 had a borrower (2026-12-13; found on these rows).
+        When no transaction reverts, the draws are those without retries.
+
         The constructors are tried in passes over the contracts not yet constructed, in the
         order of the source, with a few attempts each; a new pass follows one that constructed
         a contract (`CTOR_PASSES`). A constructor may call a contract declared after it, and a
@@ -225,8 +235,11 @@ class Fuzzer:
         for _ in range(self.rnd.randint(1, MAX_STEPS)):
             if not methods:
                 return
-            tx = self.transaction(*self.rnd.choice(methods), st)
-            nxt = self.interp.step(st, tx)
+            for _ in range(1 + RETRIES):
+                tx = self.transaction(*self.rnd.choice(methods), st)
+                nxt = self.interp.step(st, tx)
+                if not nxt.revert:
+                    break
             if nxt.revert:                      # reverted transactions are left out
                 continue
             st = nxt

@@ -563,6 +563,16 @@ constructor of the AMM calls Lending), no trace constructed the AMM, so no state
 searches, the completion, the filter of the generated invariants or the numeric witnesses
 (2026-12-13; found on these rows; `KINDHML_FUZZ_CTOR_PASSES=0` restores the single pass).
 When the first pass constructs every contract, the traces are those of a single pass.
+After the constructors, a random transaction that reverts is replaced by a new one, up to 4
+times, before its step is given up (`fuzz.RETRIES`; `KINDHML_FUZZ_RETRIES=0` restores the
+traces without retries). Most random transactions revert on contracts with many requires: on
+the int lending protocol with an AMM, in 600 s of traces, the states with a borrower went from
+613 to 7,065, and those satisfying the premise of the liquidation attacks from 0 to 8
+(2026-12-14; found on these rows). On the 51 rows of lending-int and amm-int refuted by the
+fuzzer (paired runs, 2 cores, 600 s), all 51 were refuted with the retries in 2,633 s, and 45
+without them in 6,711 s (6 unknown at 600 s); the lending rows were faster (Liquidation_attack
+540-561 s to 104-106 s), the refutations of Swap_additivity took 2-3 times longer (12 s to
+26-31 s).
 A counterexample to induction s* guides the search (`Fuzzer.guided`): after the constructors,
 at each step, of 20 random transactions that do not revert, the one whose state is closest to
 s* is taken (with probability 0.2 a random one). The distance is the sum of the differences of
