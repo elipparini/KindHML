@@ -296,8 +296,20 @@ states. With the guard on all the contracts, the step of the last constructor st
 state where the candidates say nothing about the contracts already constructed: on a lending
 protocol with an AMM as price oracle (three contracts), Houdini proved none of them, not even
 the nonnegativity of the wallets (2026-11-28). With one contract, the queries are unchanged.
+A guard can also make an invariant non-inductive: on the same protocol, Reserves_backed
+(`Tokens.t0[Lending] >= Lending.res0 && Tokens.t0[AMM] >= AMM.r0 && ...`) names the three
+contracts, Lending can be used before the AMM is constructed, and at the step of the
+constructor of the AMM the guarded candidate says nothing about Lending; without the guard it
+is inductive (2026-12-13). So, with several contracts, each declared invariant I also has an
+unguarded variant `I__unguarded` (`invariants.unguarded_variants`; `KINDHML_UNGUARD=0` turns
+them off): required in every reachable state, it implies I, and a row of I is proved if I or
+its variant is. Its initiation is checked first (`Checks.initiation_check`: a free state with
+no contract constructed and the default fields, which over-approximates Init, implies it); a
+variant not initial, or not inductive, is dropped, and I keeps its guard. This was found on
+these rows.
 The largest inductive subset C is found by Houdini (Flanagan, Leino 2001):
-* initiation is trivial (no contract is constructed in the initial states);
+* initiation is trivial for the guarded candidates (no contract is constructed in the initial
+  states), and checked for the unguarded variants;
 * the step, for each procedure f (constructors included), is one query on free values,
   without the transition system: `C(s) ⇒ Φ(∀a, x̄, v. ⟨a : C.f(x̄) $ v⟩ (constructed → ∧C))(s)`,
   encoded like a modality so that only f is unfolded (with the whole `Trans` and `t.fx`

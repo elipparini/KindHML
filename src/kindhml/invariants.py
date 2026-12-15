@@ -21,6 +21,7 @@ system: each is one Kind 2 run on free values (a node without `pre`), i.e. one S
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from fractions import Fraction
 from itertools import product
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
@@ -43,6 +44,29 @@ StateFormula = Callable[[L.LExpr], L.LExpr]
 # KINDHML_SYMMETRY=0, for comparisons
 SYMMETRY = os.environ.get("KINDHML_SYMMETRY", "1") != "0"
 
+# the unguarded variants of the declared invariants (`unguarded_variants`); off with
+# KINDHML_UNGUARD=0, for comparisons
+UNGUARD = os.environ.get("KINDHML_UNGUARD", "1") != "0"
+UNGUARDED = "__unguarded"          # the suffix of the name of such a variant
+
+
+def unguarded_variants(properties: Sequence[S.Property],
+                       contracts: Sequence[S.Contract]) -> Tuple[S.Property, ...]:
+    """With several contracts, for each declared invariant I, the candidate I__unguarded:
+    the same formula, without the guard on the construction of its contracts
+    (`Checks.guard_of`), so it must hold in every reachable state, also before the contracts
+    are constructed. Unlike a guarded candidate, it needs initiation, checked before the
+    steps (`Checks.initiation_check`). It implies I, and Houdini may prove it where I is not
+    inductive: on lending-amm, Reserves_backed (`Tokens.t0[Lending] >= Lending.res0 && ...`)
+    names three contracts, Lending can be used before the AMM is constructed, so the step of
+    the constructor of the AMM starts from a state where the guarded candidate says nothing
+    about Lending, and fails; unguarded, it is inductive (2026-12-13; found on these rows).
+    With one contract, the fields before its construction are fixed by `Checks.defaults`, and
+    a variant would add little."""
+    if not UNGUARD or len(contracts) < 2:
+        return ()
+    return tuple(replace(r, name=r.name + UNGUARDED) for r in properties if r.invariant)
+
 
 class Checks:
     def __init__(self, program: S.Program, n_users: int, mode: str, expand: Sequence[str],
@@ -55,9 +79,10 @@ class Checks:
                   for n, e in self.enc.lemmas()]
         # an invariant, like a property, is required in the states where all contracts are
         # constructed; a candidate is guarded by the contracts whose fields it mentions,
-        # (∧_{C ∈ guard_contracts(I)} constructed_C) → Φ(I), which implies it (`guard_contracts`)
+        # (∧_{C ∈ guard_contracts(I)} constructed_C) → Φ(I), which implies it (`guard_contracts`);
+        # an unguarded variant has no guard (`guard_of`)
         mine = [(r.name, (lambda st, r=r: self.fenc.prop(
-                    r, st, contracts=self.guard_contracts(r.formula))))
+                    r, st, contracts=self.guard_of(r.name))))
                 for r in program.properties if r.invariant]
         # the built-in lemmas hold in every system (DESIGN.md, "Lemmas"): assumed, not checked
         self.axioms: List[str] = [n for n, _ in lemmas]
@@ -75,6 +100,13 @@ class Checks:
         used = _field_contracts(formula)
         names = tuple(c.name for c in self.enc.system.contracts if c.name in used)
         return names or tuple(c.name for c in self.enc.system.contracts)
+
+    def guard_of(self, name: str) -> Tuple[str, ...]:
+        """The guard of the candidate `name`: none for an unguarded variant
+        (`unguarded_variants`), else `guard_contracts` of its formula."""
+        if name.endswith(UNGUARDED):
+            return ()
+        return self.guard_contracts(self.program.prop(name).formula)
 
     def construction_order(self) -> List[Tuple[str, str]]:
         """The pairs (C, D), C != D, such that every constructor call of C that succeeds calls
@@ -195,6 +227,12 @@ class Checks:
         after = self._after(c, p, self._guarded(names))
         return self._premise_count(names) + Scanner(self.enc.system).skolems(after, True)
 
+    def initiation_count(self, name: str) -> int:
+        """k of the initiation of the unguarded candidate `name` (`initiation_check`): its
+        cutoff is max(1, k). Raises OutOfFragment."""
+        return (self._premise_count([])
+                + Scanner(self.enc.system).skolems(self.program.prop(name).formula, True))
+
     def property_count(self, premises: List[str], prop: S.Property,
                        witnesses: Sequence = ()) -> int:
         """k of the check of `prop` on a free state with the premises `premises` and the
@@ -214,6 +252,10 @@ class Checks:
         try:
             for c, p in self.enc.system.methods:
                 checks[f"step of {c.name}.{p.name}"] = self.step_count(names, c, p)
+            # the initiation of the unguarded variants counts as a step of Houdini
+            for n in names:
+                if n.endswith(UNGUARDED):
+                    checks[f"step initiation of {n}"] = self.initiation_count(n)
         except OutOfFragment as e:
             return Cutoff(None, str(e))
         outside: Dict[str, str] = {}
@@ -312,7 +354,7 @@ class Checks:
             post = interp.step(st, Tx(sender, c.name, (c.name, p.name), args, **tx))
             for n in names:
                 # a candidate is required where its contracts are constructed
-                guard = self.guard_contracts(self.program.prop(n).formula)
+                guard = self.guard_of(n)
                 if not all(post.constructed[d] for d in guard):
                     continue
                 try:
@@ -339,7 +381,7 @@ class Checks:
         for n in names:
             if n not in self.axioms:
                 f = self.program.prop(n).formula
-                groups.setdefault(self.guard_contracts(f), []).append(f)
+                groups.setdefault(self.guard_of(n), []).append(f)
 
         def conj(fs: List[S.Expr]) -> S.Expr:
             out: S.Expr = S.BoolLit(True)
@@ -377,13 +419,35 @@ class Checks:
             for n in names:
                 prop = f"step_{n}__{c.name}_{p.name}"
                 formula = self.program.prop(n).formula
-                guarded = self._guard(formula, self.guard_contracts(formula))
+                guarded = self._guard(formula, self.guard_of(n))
                 after = self.fenc.state_formula(self._after(c, p, guarded), s,
                                                 symmetric=SYMMETRY)
                 props.append((prop, L.op("=>", premise, after)))
                 about[prop] = n
         node = L.Function("main", [("s", ST)], [], properties=props,
                           comment="C(s) => I after any transaction, for every candidate I")
+        return self._render(prog, node), about
+
+    def initiation_check(self, names: List[str]) -> Tuple[str, Dict[str, str]]:
+        """The initiation of the unguarded candidates `names` (`unguarded_variants`): each
+        holds in every initial state. One property per candidate I, on a free state s with no
+        contract constructed: the axioms and the default fields (`defaults`) ⇒ Φ(I)(s). The
+        initial states (`Encoder.init`: no contract constructed, the fields at their
+        defaults, the balances and the block number given) satisfy the premise, so a proof
+        is one of initiation. A guarded candidate needs none: it holds where a contract of
+        its guard is not constructed. Returns the program and, for each property, the
+        candidate it is about."""
+        prog, s = self._program(), L.Var("s")
+        premise = L.conj([self._conj(self.axioms, s), self.defaults(s)]
+                         + [L.neg(L.proj(s, constructed_var(c.name)))
+                            for c in self.enc.system.contracts])
+        props, about = [], {}
+        for n in names:
+            prop = f"init_{n}"
+            props.append((prop, L.op("=>", premise, self.candidates[n](s))))
+            about[prop] = n
+        node = L.Function("main", [("s", ST)], [], properties=props,
+                          comment="the unguarded candidates in the initial states")
         return self._render(prog, node), about
 
     def _after(self, c: S.Contract, p: S.Procedure, formula: S.Expr) -> S.Expr:

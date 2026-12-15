@@ -341,3 +341,86 @@ def test_portfolio_on_the_swap_pool():
     declared = [n for n in invs.proved if n not in invs.generated]
     assert declared == ["_lemma_balances_nonnegative", "Inv"]
     assert invs.dropped["Small_reserves"].startswith("inductive step")
+
+
+UNGUARDED = os.path.join(ROOT, "tests", "contracts", "houdini", "unguarded.sol")
+
+
+def test_unguarded_variants_of_the_declared_invariants(monkeypatch):
+    """With several contracts, each declared invariant has a variant without guard; none with
+    KINDHML_UNGUARD=0, nor without the invariants of the file."""
+    program, _ = V.load(UNGUARDED)
+    declared = V._declared(program, True)
+    assert [r.name for r in declared if r.invariant] == [
+        "Backed", "Positive", "Either",
+        "Backed__unguarded", "Positive__unguarded", "Either__unguarded"]
+    c = Checks(S.Program(program.contracts, declared, program.balance_type), 1, "inline",
+               ("address", "method"))
+    assert c.guard_of("Backed") == ("Ledger", "Pool", "Bank")
+    assert c.guard_of("Either") == ("Pool", "Bank")
+    assert c.guard_of("Backed__unguarded") == ()
+    assert not any(r.invariant for r in V._declared(program, False))
+    monkeypatch.setattr(invariants_module, "UNGUARD", False)
+    assert [r.name for r in V._declared(program, True) if r.invariant] == [
+        "Backed", "Positive", "Either"]
+
+
+def _houdini(program, users=2):
+    invs = V._entry({}, program, users, V.DEFAULT_MODE, V.DEFAULT_EXPAND, False, True)
+    for _ in range(5):
+        if invs.proved is not None:
+            break
+        invs.attempt(120)
+    assert invs.proved is not None, invs.dropped
+    return invs
+
+
+@pytest.mark.kind2
+@pytest.mark.skipif(not HAVE_KIND2, reason="Kind 2 not available")
+def test_houdini_proves_an_invariant_inductive_only_without_its_guard(monkeypatch):
+    """Backed is proved through its unguarded variant; the variant of Positive fails
+    initiation, that of Either a step; Positive and Either are proved with their guards.
+    Without the variants, Backed is dropped at the step of the constructor of Pool."""
+    program, _ = V.load(UNGUARDED)
+    invs = _houdini(program)
+    assert "Backed__unguarded" in invs.proved and invs.holds("Backed"), invs.dropped
+    assert "Backed" not in invs.assumed()           # implied by its variant
+    assert invs.dropped.get("Positive__unguarded") == "initiation", invs.dropped
+    assert invs.dropped.get("Either__unguarded", "").startswith("inductive step"), invs.dropped
+    assert {"Positive", "Either"} <= set(invs.proved)
+    monkeypatch.setattr(invariants_module, "UNGUARD", False)
+    invs = _houdini(program)
+    assert invs.dropped.get("Backed", "").startswith("inductive step"), invs.dropped
+    assert not invs.holds("Backed")
+
+
+@pytest.mark.kind2
+@pytest.mark.skipif(not HAVE_KIND2, reason="Kind 2 not available")
+def test_unguarded_variants_in_parameterized_mode():
+    """With sums as state variables and the cutoff of the steps: the initiation of a variant
+    is a step of Houdini, with its own cutoff; Backed is proved through its variant, for every
+    number of users from the users of the invariants on."""
+    program, _ = V.load(UNGUARDED)
+    context = {}
+    cut = V.cutoff_of(context, program, V.DEFAULT_MODE, V.DEFAULT_EXPAND, False, True)
+    assert "step initiation of Backed__unguarded" in cut.checks, cut.checks
+    invs = V._entry(context, program, cut.steps, V.DEFAULT_MODE, V.DEFAULT_EXPAND, False, True,
+                    True)
+    for _ in range(5):
+        if invs.proved is not None:
+            break
+        invs.attempt(120)
+    assert invs.proved is not None and invs.holds("Backed"), invs.dropped
+    assert 1 <= invs.users <= cut.steps
+
+
+@pytest.mark.kind2
+@pytest.mark.skipif(not HAVE_KIND2, reason="Kind 2 not available")
+def test_an_invariant_row_is_valid_by_its_unguarded_variant(monkeypatch):
+    """The row of Backed with 2 users is inductive: its variant is proved (Kind 2 on the
+    transition system, which proves it too, is left out)."""
+    monkeypatch.setattr(V, "kind2_search", lambda prop, *a, **k: V.Outcome(
+        prop, V.kind2.PropertyResult(prop.name, "unknown"), []))
+    program, _ = V.load(UNGUARDED)
+    o = V.verify(program, program.prop("Backed"), 2, 120)
+    assert (o.status, o.method) == ("valid", "inductive"), o.describe()

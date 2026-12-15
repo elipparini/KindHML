@@ -30,7 +30,8 @@ from . import witness
 from . import chains
 from . import extend
 from .fuzz import Fuzzer, has_witness, locations, weakened as fuzz_weakened
-from .invariants import Checks, describe_state, final_values, python_constant, state_values
+from .invariants import (UNGUARDED, Checks, describe_state, final_values, python_constant,
+                         state_values, unguarded_variants)
 from .invgen import (candidates as invariant_templates, generate as generate_invariants,
                      minimize as minimize_invariants, named as templates_named)
 from .model import System
@@ -178,7 +179,7 @@ def proved_formulas(program: S.Program, user_invariants: bool,
     the declared ones and the generated ones, rebuilt from their names (`invgen.named`), but
     the generated ones implied by others (as `_Invariants.assumed`); not the built-in
     lemmas, which hold in every system (`lustre_for` adds them as properties)."""
-    declared = {r.name: r for r in _with_candidates(program, user_invariants) if r.invariant}
+    declared = {r.name: r for r in _declared(program, user_invariants) if r.invariant}
     generated, keys = templates_named(program, [n for n in names if n not in declared])
     kept = set(minimize_invariants([keys[r.name] for r in generated]))
     return ([declared[n] for n in names if n in declared]
@@ -1518,7 +1519,7 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
             elif not (searching or kind2_open) and invs.proved is not None and not proof_open:
                 return scoped(last, users)          # no task can decide for goal
             if task == "invariants" and invs.proved is not None:
-                if prop.invariant and prop.name in invs.proved:
+                if prop.invariant and invs.holds(prop.name):
                     return scoped(_valid(prop, "inductive", time.time() - start), invs.users)
                 continue
             if task == "proof" and (not proof_open if invs.proved is not None
@@ -1573,7 +1574,7 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                     b = left                # its own worker: one run, no restarts
             if task == "invariants":
                 _houdini_pass(invs, b, lane.publish if lane is not None else side.publish)
-                if invs.proved is not None and prop.invariant and prop.name in invs.proved:
+                if invs.proved is not None and prop.invariant and invs.holds(prop.name):
                     return scoped(_valid(prop, "inductive", time.time() - start), invs.users)
             elif task == "proof" and invs.proved is None:
                 # Houdini has not ended: the attempts without its invariants. Before
@@ -1943,7 +1944,7 @@ def cutoff_of(context: dict, program: S.Program, mode: str, expand, invgen: bool
     if key not in context:
         templates = invariant_templates(program) if invgen else []
         extended = S.Program(program.contracts,
-                             _with_candidates(program, user_invariants) + tuple(templates),
+                             _declared(program, user_invariants) + tuple(templates),
                              program.balance_type)
         # every property, also the lemmas and the invariants, which can be checked by name
         checks = Checks(extended, 1, mode, expand, ghost_sums=True)
@@ -1958,6 +1959,13 @@ def _with_candidates(program: S.Program, user_invariants: bool) -> Tuple[S.Prope
     sums have state variables, in parameterized mode)."""
     return tuple(r if user_invariants or not r.invariant else replace(r, invariant=False)
                  for r in program.properties)
+
+
+def _declared(program: S.Program, user_invariants: bool) -> Tuple[S.Property, ...]:
+    """`_with_candidates`, and the unguarded variants of the declared invariants
+    (`invariants.unguarded_variants`), which are candidates of Houdini too."""
+    out = _with_candidates(program, user_invariants)
+    return out + unguarded_variants(out, program.contracts)
 
 
 def prove_invariants(program: S.Program, n_users: Users, timeout: Optional[float],
@@ -2367,13 +2375,15 @@ class _Invariants:
         self._for: Optional[List[str]] = None
         self._programs: List[tuple] = []
         self._done: set = set()
+        # the unguarded variants whose initiation is proved (`_initiate`)
+        self._initial: set = set()
 
     def progress(self) -> tuple:
-        """The state of Houdini (`attempt`), without its programs: picklable. Its last item,
+        """The state of Houdini (`attempt`), without its programs: picklable. Its item 6,
         the names of the generated candidates, lets another process build the same entry
-        (`_entry`)."""
+        (`_entry`); item 7: the unguarded variants whose initiation is proved."""
         return (self.candidates, self.dropped, self.proved, self.users, self._for, self._done,
-                sorted(self.generated))
+                sorted(self.generated), sorted(self._initial))
 
     def same_candidates(self, progress: tuple) -> bool:
         """Whether `progress` is of a Houdini with the same candidates as this one."""
@@ -2382,7 +2392,8 @@ class _Invariants:
     def resume(self, progress: tuple):
         """Houdini from the `progress` of a copy, which went further: its step programs are
         made again, if they are for other candidates."""
-        self.candidates, self.dropped, self.proved, self.users, names, self._done, _ = progress
+        self.candidates, self.dropped, self.proved, self.users, names, self._done = progress[:6]
+        self._initial = set(progress[7]) if len(progress) > 7 else set()
         if self.proved is not None:
             # finished: no step programs (their encoding takes seconds on the lending files)
             self._for, self._programs = None, []
@@ -2419,7 +2430,45 @@ class _Invariants:
     def _proved_users(self, programs: List[tuple]) -> int:
         if not self.parameterized:
             return self.checks.enc.system.n_users
-        return max([1] + [checks.enc.system.n_users for *_, checks in programs])
+        return max([1] + [checks.enc.system.n_users for *_, checks in programs]
+                   + [self._initiation_users(n) for n in self.candidates
+                      if n.endswith(UNGUARDED)])
+
+    def _initiation_users(self, name: str) -> int:
+        """The users of the initiation check of an unguarded variant: in parameterized mode,
+        its cutoff (`Checks.initiation_count`)."""
+        if not self.parameterized:
+            return self.checks.enc.system.n_users
+        return max(1, self.checks.initiation_count(name))
+
+    def _initiate(self, deadline: float, budget: float) -> Tuple[Dict[str, str], bool]:
+        """The initiation of the unguarded variants not yet proved initial
+        (`Checks.initiation_check`), in one Kind 2 run per number of users: those proved
+        join `_initial`; returns the refuted ones (also those undecided after
+        DECLARED_STUCK_AFTER seconds, as the steps of declared candidates), and whether the
+        memory limit killed a run. The others are checked again in the next pass."""
+        groups: Dict[int, List[str]] = {}
+        for n in self.candidates:
+            if n.endswith(UNGUARDED) and n not in self._initial:
+                groups.setdefault(self._initiation_users(n), []).append(n)
+        refuted: Dict[str, str] = {}
+        for users, names in sorted(groups.items()):
+            left = deadline - time.time()
+            if left <= 1:
+                break
+            given = min(left, budget)
+            lus, about = self.checks_for(users).initiation_check(names)
+            decided, killed = _free_run_all(lus, given, self.solvers)
+            if killed:
+                return refuted, True
+            for q, n in about.items():
+                if decided.get(q) == "valid":
+                    self._initial.add(n)
+                elif decided.get(q) == "invalid":
+                    refuted[n] = "initiation"
+                elif given >= DECLARED_STUCK_AFTER:
+                    refuted[n] = "initiation (undecided)"
+        return refuted, False
 
     @staticmethod
     def make(program: S.Program, n_users: int, mode: str, expand, invgen: bool = True,
@@ -2438,7 +2487,7 @@ class _Invariants:
             generated, _, keys = generate_invariants(
                 program, Fuzzer(System.make(program, n_users)), INVGEN_SECONDS)
         extended = S.Program(program.contracts,
-                             _with_candidates(program, user_invariants) + tuple(generated),
+                             _declared(program, user_invariants) + tuple(generated),
                              program.balance_type)
         invs = _Invariants(Checks(extended, n_users, mode, expand, ghost_sums),
                            {r.name for r in generated})
@@ -2453,14 +2502,25 @@ class _Invariants:
         proved = self.proved or []
         gen = [n for n in proved if n in self.keys]
         kept = set(minimize_invariants([self.keys[n] for n in gen]))
-        return [n for n in proved if n not in self.keys or self.keys[n] in kept]
+        # a declared invariant is implied by its unguarded variant, if proved
+        return [n for n in proved if (n not in self.keys or self.keys[n] in kept)
+                and n + UNGUARDED not in proved]
+
+    def holds(self, name: str) -> bool:
+        """Whether the candidate `name` is proved, or its unguarded variant, which implies it
+        (Houdini has ended)."""
+        proved = self.proved or []
+        return name in proved or name + UNGUARDED in proved
 
     def attempt(self, budget: float):
         """A Houdini pass within `budget`, which goes on from the previous one.
 
-        Initiation holds trivially: candidates are required where all contracts are
-        constructed, and none is in the initial states; the constructor's step establishes
-        them. For each procedure not yet done, the conjunction step (`step_conj_checks`)
+        Initiation holds trivially: candidates are required where the contracts of their
+        guard are constructed, and none is in the initial states; the constructor's step
+        establishes them. The unguarded variants of the declared invariants
+        (`invariants.unguarded_variants`) have no guard: their initiation is checked first
+        (`_initiate`), and Houdini ends only when it is proved for all those left. For each
+        procedure not yet done, the conjunction step (`step_conj_checks`)
         gets the time left, at most `budget` (z3 3/4, cvc5 the rest; a program starts only
         with more than 1 s left, as the checks of `verify`):
         * valid: the procedure is done for the current candidates;
@@ -2475,6 +2535,12 @@ class _Invariants:
         relative to the current candidates is not inductive relative to fewer), and the
         procedures are checked again; `proved` (with the axioms) is set when all are done."""
         deadline = time.time() + budget
+        initial, killed = self._initiate(deadline, budget)
+        if initial:
+            self.dropped.update(initial)
+            self.candidates = [n for n in self.candidates if n not in initial]
+        if killed:
+            return
         while True:
             names = self.candidates
             if not names:
@@ -2533,7 +2599,8 @@ class _Invariants:
                 if deadline - time.time() <= 1:
                     return
                 continue
-            if len(self._done) == len(self._programs):
+            initiated = all(n in self._initial for n in names if n.endswith(UNGUARDED))
+            if len(self._done) == len(self._programs) and initiated:
                 self.proved = self.checks.axioms + names
                 self.users = self._proved_users(self._programs)
             return

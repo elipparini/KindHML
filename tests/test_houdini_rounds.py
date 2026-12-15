@@ -37,6 +37,7 @@ def _fake(generated, candidates, dropped):
     invs.generated = set(generated)
     invs.candidates, invs.dropped, invs.proved = list(candidates), dict(dropped), None
     invs.users, invs._for, invs._done, invs._programs = None, None, set(), []
+    invs._initial = set()
     return invs
 
 
