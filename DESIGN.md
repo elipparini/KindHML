@@ -1548,3 +1548,82 @@ runs, 0.03 s); a brute force over all amounts in -1..4 at s2 (452,965 sequences)
 Tests: `tests/test_enumeration.py` (agreement with the bounded evaluation over a domain that
 covers the bounds, calldataargs, the domain of an int variable for a uint parameter, the
 moves of quantifiers, no answer where a lemma does not apply, the limit).
+
+### 7.11 Search towards the premise of a property (2026-12-15)
+
+`extend.premise`, `extend._PremiseDistance`, `Completion` with a goal, `Completion._region`,
+and the fuzz task of `verify._rounds`; switches KINDHML_PREMISE_COMPLETION (all of it) and
+KINDHML_PREMISE_DISTANCE (the walks towards the premise). Designed on lending-amm int
+Liquidation_attack_any (with no property used as a hint). Random traces rarely reach the states
+where the premise of an attack holds (3 of about 100,000 states there).
+
+* The premise of `forall u . A1 -> forall v . A2 -> ... -> C`, with the Ai about one state, is
+  `exists u . exists v . A1 && A2 && ...`, without the quantifiers whose variable the Ai do not
+  use. Lemma: every state where the property is false satisfies its premise (the negation is
+  `exists u . A1 && exists v . A2 && ... && !C`, and dropping a quantifier only weakens). The
+  premise has no modality and no quantifier over the arguments of calls.
+* The distance of a state to the premise: the least, over the values of its existential
+  variables (addresses in our families), of the sum over the conjuncts of 0 if it holds, else
+  1 plus, for a comparison of numbers, its gap relative to the larger value, at most 1 (the
+  branch distance of search-based testing). It is 0 exactly at the states of the premise.
+* For a property with a premise that the enumeration covers (Sect. 7.10), three searches feed
+  the exact checks: (1) walks of the fuzzer towards the premise, keeping the closest state of
+  each (as the walks towards a counterexample to induction); (2) a completion whose goal is the
+  premise: z3 looks for one transaction from such a state (or a state by key) after which the
+  premise holds; (3) random walks of 4 transactions from the states of the premise found (the
+  seeds, at most 1,000), proposing each new state (by key) that is still in it. (1) and (3)
+  run in the fuzz task, in turn; (1), (2) and (3) in the extend task, which also keeps the
+  completion towards the negation (the two completions share its budget).
+* In the fuzz task, the walks propose states during at most half of the window (the random
+  search during the rest). As for the other searches of the task, the check of a state has
+  the time left in the whole window, and an undecided state enters the list of pending
+  candidates, which the next windows check first.
+* These states are many and nearly all satisfy the property, so each is checked by the
+  enumeration first (`premise_state` in `verify._rounds`). A false one is a counterexample
+  (Lemma 3 of Sect. 7.10), with its trace; its solver is marked "+premise". An undecided one
+  goes through the filter of the random candidates (`Fuzzer.violates`, the bounded
+  evaluation); if the filter finds the property false there, it gets the exact check without
+  the enumeration (Kind 2), as a random candidate does; otherwise it is dropped. Without this
+  step, lending_int Liquidation_attack_any and Liquidation_defence, whose counterexamples the
+  enumeration does not decide and Kind 2 refutes, were lost (refuted in 210 s and 175 s with
+  it, 226 s and 393 s with the whole search off).
+
+The queries of the completions substitute the values of a state through the C API of z3, with
+the sorts checked once per state (`extend._Substitution`; z3.substitute checks them at each
+call): equal results, 9 times faster.
+
+On lending-amm int Liquidation_attack_any (harness of LENDING-AMM.md Sect. 8.8, 600 s, the
+completion alone, 2 users): the first state of the premise after 43 s with the walks towards
+it, 206 s without; the first false state after 192 s and 263 s. In the tool with 2 users only
+(the extend task on a core of its own), the row is refuted in 794 s; in the full configuration
+(1200 s, 4 cores), in 235-256 s (two runs), where it was undecided before (Liquidation_attack_
+exists: 53-55 s). Tests: `tests/test_premise_completion.py`.
+
+Regression (2026-12-15; 125 integer rows with an existential over methods, 600 s, 2 cores;
+the enumeration and this search both on, against both off): no wrong verdict, no verdict
+changed; 121 rows decided against 122; on the 121 rows decided by both, 5,090 s against
+3,447 s (geometric mean of the ratios 0.81). These rows vary much from run to run with the
+same code (lending_simple_int_v2 Liquidation_attack_any: 75 s, then undecided twice).
+
+The lost row is lending_int_v2 Liquidation_attack_any, refuted in 349-360 s in four runs with
+the search off, by a random candidate (8 transactions) and Kind 2. The row was undecided in
+the twelve runs of versions where undecided walk states enter the list of pending
+candidates. Our explanation (probable, not verified: the outcome does not say whether a
+counterexample came from the list): the counterexample is refuted when the list is checked
+again; the first candidate of the list takes the time of that check (half of the fuzz
+window), on the 2-user side a round has room for about one such check, and walk states come
+first. Three changes were tried and dropped:
+1. The checks of the walk states within the share of the walks (half of the window); without
+   it, an undecided walk state takes the rest of the window, and in the task log of this row
+   the random search had no time in any window. Same 121 rows decided, v2 still undecided,
+   and three rows took 1.7 times as long in total (three runs of each; without the change,
+   they were refuted mostly through walk states).
+2. Walk states kept out of the list: v2 refuted (335 s, 354 s), but lending_int, v3 and v4
+   Liquidation_attack_any lost, whose counterexamples found are walk states (12 transactions)
+   through the list; 119 rows decided.
+3. At most two states of each kind in the list (instead of two in all): v2 still undecided.
+A rule that ran the walks only after a window in which no state of the random search was in
+the premise never acted: with the checks as above, the random search had no time.
+With 8 cores and 3600 s (one run), the row is refuted in 457 s, by a walk state of 58
+transactions with 2 users, checked in the walk search itself (not through the list); the
+time would also fit a 600 s limit, so the cores made the difference.

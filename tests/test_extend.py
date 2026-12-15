@@ -86,7 +86,7 @@ def test_closest_states_to_a_target():
     fuzzer = Fuzzer(comp.system, "t1")
     target = comp._target({("C", "x"): 0, ("C", "k"): 4, (None, "u9"): 3})
     assert (None, "u9") not in target           # not an address of this system
-    states = comp._closest_states(fuzzer, "g", target, 1)
+    states = comp._closest_states(fuzzer, "g", lambda st: extend.distance(st, target), 1)
     assert states
     st = states[0][1]
     assert extend.distance(st, {("C", "k"): st.fields[("C", "k")]}) == 0

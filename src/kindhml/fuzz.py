@@ -277,6 +277,21 @@ class Fuzzer:
             signal.signal(signal.SIGALRM, old)
         return out
 
+    def violates(self, prop: S.Property, st: State, seconds: float) -> bool:
+        """`_violates` at one state, with its alarm; False if it takes more than `seconds`
+        (the filter of `candidates`, for states found otherwise), or if `seconds` <= 0 (an
+        alarm of 0 or less is refused: Errno 22)."""
+        if seconds <= 0:
+            return False
+        old = signal.signal(signal.SIGALRM, _alarm)
+        try:
+            return self._violates(prop, st, seconds)
+        except _TooSlow:
+            return False
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old)
+
     def _violates(self, prop: S.Property, st: State, seconds: float) -> bool:
         """Whether the bounded evaluation of the property is false at st; _TooSlow if it
         takes more than `seconds` (the caller installs `_alarm`). With an existential over

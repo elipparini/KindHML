@@ -1330,25 +1330,33 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
     enum_formula = enumeration.prepare(program, prop)
 
     def exact(checks: Checks, literal: L.LExpr, budget: float,
-              kept: Optional[dict] = None) -> Tuple[str, str]:
+              kept: Optional[dict] = None, cheap: bool = False,
+              enum: bool = True) -> Tuple[str, str]:
         """The property at a concrete state (a record literal), exactly: (status, solver), the
         status "invalid" if it is false there. At a state of the interpreter
         (`kept["state"]`) and with calls whose arguments the enumeration covers
         (`enumeration.py`), a quick enumeration first. Then, with an existential over numbers,
         z3 directly (`_direct_concrete`); if undecided, the full enumeration; then Kind 2 with
-        the time left. Its Kind 2 program is kept in `kept`, if given, for a later check of the
-        same state."""
+        the time left. With `cheap` (the many states of the search towards the premise,
+        `extend.py`, most of which satisfy the property), the enumeration only; without
+        `enum`, no enumeration (it was undecided there). Its Kind 2 program is kept in `kept`,
+        if given, for a later check of the same state."""
         end = time.time() + budget
         status, s = "inapplicable", ""
         state = kept.get("state") if kept is not None else None
-        enum = enum_formula is not None and state is not None
+        enum = enum and enum_formula is not None and state is not None
         if enum:
-            # a few runs of the interpreter first: they decide most states at once
+            # a few runs of the interpreter first: they decide most states at once (most
+            # proposals of the completion towards the premise satisfy the property)
             r, _ = enumeration.evaluate(enum_formula, checks.enc.system, state,
                                         deadline=end, limit=enumeration.QUICK_CASES,
                                         total=enumeration.QUICK_CASES)
             if r is not None:
                 return ("valid" if r else "invalid"), "enumeration"
+            if cheap:
+                r, _ = enumeration.evaluate(enum_formula, checks.enc.system, state, deadline=end)
+                return ("unknown", "") if r is None else (("valid" if r else "invalid"),
+                                                          "enumeration")
         if direct_concrete[0]:
             # decided checks take 1-2 s on the AMM; an undecided one must not take the
             # time of the next candidates (amm_real_v4 Sandwich_slippage: 14 s, the whole
@@ -1378,6 +1386,22 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
             status, s = "unknown", ""
             if left > 1:
                 status, _, s = _free_run(lus, [prop.name], left, free_solvers)
+        return status, s
+
+    def premise_state(checks: Checks, fuzzer: Fuzzer, st, budget: float,
+                      kept: dict) -> Tuple[str, str]:
+        """The exact check of a state of the search towards the premise (`extend.py`): the
+        enumeration; if undecided, the filter of the random candidates (`Fuzzer.violates`,
+        the bounded evaluation) and, if it finds the property false there, the exact check
+        without the enumeration (Kind 2). The enumeration does not decide the
+        counterexamples of lending_int Liquidation_attack_any and Liquidation_defence, which
+        Kind 2 refutes; both rows were lost without this (2026-12-15)."""
+        end = time.time() + budget
+        status, s = exact(checks, None, budget, kept, cheap=True)
+        if status == "unknown" and end - time.time() > 1 \
+                and fuzzer.violates(prop, st, end - time.time()) and end - time.time() > 1:
+            kept["literal"] = state_literal(st, checks.enc.system, checks.enc)
+            status, s = exact(checks, kept["literal"], end - time.time(), kept, enum=False)
         return status, s
 
     def fuzz_found(txs: list, st, m: int, s: str, method: str = "fuzz") -> Outcome:
@@ -1425,9 +1449,10 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
     pending: List[list] = []
     # the completion of fuzzer states by the solver (`extend.py`): on nonlinear contracts (on
     # linear ones, BMC towards the counterexample to induction finds the narrow states), on
-    # the sides without ghost sums; None for a property it does not apply to
+    # the sides without ghost sums: towards the negation of the property and towards its
+    # premise (`extend.premise`), those that apply, by number of users
     complete_on = COMPLETION and nonlinear and not ghost
-    completions: Dict[int, Optional[extend.Completion]] = {}
+    completions: Dict[int, List[extend.Completion]] = {}
     # the last run of Kind 2 on the transition system ended without a verdict (its share
     # then goes to fuzzing, on nonlinear contracts)
     kind2_failed = False
@@ -1628,7 +1653,7 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                     "reach": proofs and not (target and searching),
                     "fuzz": not searching,
                     "extend": not (searching and complete_on)
-                    or completions.get(users, True) is None,
+                    or completions.get(users) == [],
                     "kind2": not kind2_open}
         return all(finished[t] for t in lane.tasks)
 
@@ -1672,8 +1697,15 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 if not (searching and complete_on):
                     continue
                 if users not in completions:
-                    completions[users] = extend.Completion.make(invs.checks_for(users), prop)
-                if completions[users] is None:
+                    # towards the premise only when the exact checks are by enumeration
+                    # (cheap: most of its proposals satisfy the property)
+                    goal = (extend.premise(prop) if extend.PREMISE and enum_formula is not None
+                            else None)
+                    comps = [extend.Completion.make(invs.checks_for(users), prop)]
+                    if goal is not None:
+                        comps.append(extend.Completion.make(invs.checks_for(users), prop, goal))
+                    completions[users] = [c for c in comps if c is not None]
+                if not completions[users]:
                     continue
             if task == "kind2" and not kind2_open:
                 continue
@@ -1852,18 +1884,47 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 # the counterexample of amm_simple_real_v3 Sandwich_slippage in 300 s, which
                 # the loop alone finds in 12 s
                 # with cheap exact checks (z3 directly), every closest state is a candidate
+                # then walks for the premise, with the completion towards it (`extend.py`):
+                # only states of the premise can be counterexamples (`extend.premise`), and
+                # random traces rarely reach them (3 of about 100,000 states on lending-amm
+                # int Liquidation_attack_any, 2026-12-14). In turn, walks towards the premise
+                # (the closest state of each, `_closest_states` with `_PremiseDistance`; one
+                # at distance 0 is a seed) and, once there are seeds, walks inside it
+                # (`_region`); their checks by enumeration only. On that row, the 2-user side
+                # gave the extend task 122 s of 1200 and the fuzz task 427 s (2026-12-15)
+                region = next((c for c in completions.get(users, []) if c.goal is not None
+                               and (c.toward is not None or c.seeds)), None)
+
+                def walks(f, t, region=region):
+                    t = min(extend.REGION_SECONDS, t)
+                    region.fuzz_turn += 1
+                    if region.seeds and (region.toward is None or region.fuzz_turn % 2):
+                        return [(txs + [tx], f.interp.step(st, tx)) for txs, st, tx in
+                                region._region(f, t)]
+                    out = region._closest_states(f, f"fuzz:{prop.name}:premise",
+                                                 region.toward, t)
+                    for txs, st in out:
+                        region._seed(txs, st)
+                    return out
                 searches = ([(target_users, lambda f, t: f.guided(
                                 prop, guide, t, filtered=not direct_concrete[1],
-                                values=inputs))]
-                            if guide else []) + [(users, lambda f, t: f.candidates(prop, t))]
+                                values=inputs), False)]
+                            if guide else []) \
+                    + ([(users, walks, True)] if region is not None else []) \
+                    + [(users, lambda f, t: f.candidates(prop, t), False)]
                 cut_short = False
-                for k, (m, search) in enumerate(searches):
+                for k, (m, search, cheap) in enumerate(searches):
                     if cut_short:
                         break
                     checks = invs.checks_for(m)
                     end = (deadline_fuzz if k == len(searches) - 1
                            else time.time() + (deadline_fuzz - time.time()) / 2)
                     for txs, st in _repeated(search, invs.fuzzer_for(m), end):
+                        # every check has the time left in the window, those of the walks
+                        # included: with only the share of the walks, three lending_int rows
+                        # refuted through walk states took 1.7 times as long, and
+                        # lending_int_v2 Liquidation_attack_any stayed undecided anyway
+                        # (DESIGN.md Sect. 7.11, 2026-12-15)
                         left = deadline_fuzz - time.time()
                         if left <= 1:
                             break
@@ -1872,11 +1933,13 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                             # next round searches with it
                             cut_short = True
                             break
-                        kept = {"literal": state_literal(st, checks.enc.system, checks.enc),
+                        kept = {"literal": (None if cheap else
+                                            state_literal(st, checks.enc.system, checks.enc)),
                                 "state": st}
-                        status, s = exact(checks, kept["literal"], left, kept)
+                        status, s = (premise_state(checks, invs.fuzzer_for(m), st, left, kept)
+                                     if cheap else exact(checks, kept["literal"], left, kept))
                         if status == "invalid":
-                            o = fuzz_found(txs, st, m, s)
+                            o = fuzz_found(txs, st, m, s + "+premise" if cheap else s)
                             if o.status == "invalid":
                                 return o
                             o.cti, last = last.cti, o       # it does not extend: go on
@@ -1897,32 +1960,45 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                     o = check_pending(deadline_ext)
                     if o is not None:
                         return o
-                comp, fuzzer = completions[users], invs.fuzzer_for(users)
-                checks = invs.checks_for(users)
-                for txs, st, tx in comp.candidates(fuzzer, deadline_ext, guide):
-                    nxt = fuzzer.interp.step(st, tx)
-                    left = deadline_ext - time.time()
-                    if nxt.revert:
-                        continue
-                    kept = {"literal": state_literal(nxt, checks.enc.system, checks.enc),
-                            "state": nxt,
-                            "method": "extend"}
-                    if left <= 1:
-                        # too late for its exact check: the fuzz task of the next round
-                        # checks it first (26 of 26 proposals checked on 6 lending rows were
-                        # counterexamples, 2026-11-06)
-                        if len(pending) < PENDING_MAX:
+                fuzzer, checks = invs.fuzzer_for(users), invs.checks_for(users)
+                comps = completions[users]
+                for k, comp in enumerate(comps):
+                    # the completions share the budget (the time one leaves goes to the next)
+                    end_comp = time.time() + (deadline_ext - time.time()) / (len(comps) - k)
+                    # towards the premise (`extend.premise`): many proposals, nearly all
+                    # satisfying the property; the enumeration alone checks them, and no record
+                    # literal is made for them (50,454 proposals in 600 s on lending-amm-int
+                    # Liquidation_attack_any, 2 users, 2026-12-15)
+                    cheap = comp.goal is not None
+                    for txs, st, tx in comp.candidates(fuzzer, end_comp, guide):
+                        nxt = fuzzer.interp.step(st, tx)
+                        left = end_comp - time.time()
+                        if nxt.revert:
+                            continue
+                        kept = {"literal": (None if cheap else
+                                            state_literal(nxt, checks.enc.system, checks.enc)),
+                                "state": nxt,
+                                "method": "extend"}
+                        if left <= 1:
+                            # too late for its exact check: the fuzz task of the next round
+                            # checks it first (26 of 26 proposals checked on 6 lending rows were
+                            # counterexamples, 2026-11-06); not those towards the premise
+                            if len(pending) < PENDING_MAX and not cheap:
+                                pending.append([txs + [tx], nxt, users, kept, 0])
+                            continue
+                        status, s = (premise_state(checks, fuzzer, nxt, left, kept) if cheap
+                                     else exact(checks, kept["literal"], left, kept))
+                        if status == "invalid":
+                            # the completion that reached the state, in the solver of the
+                            # outcome ("enumeration+premise")
+                            o = fuzz_found(txs + [tx], nxt, users,
+                                           s + "+premise" if cheap else s, "extend")
+                            if o.status == "invalid":
+                                return o
+                            o.cti, last = last.cti, o
+                        elif status == "unknown" and "lustre" in kept \
+                                and len(pending) < PENDING_MAX:
                             pending.append([txs + [tx], nxt, users, kept, 0])
-                        continue
-                    status, s = exact(checks, kept["literal"], left, kept)
-                    if status == "invalid":
-                        o = fuzz_found(txs + [tx], nxt, users, s, "extend")
-                        if o.status == "invalid":
-                            return o
-                        o.cti, last = last.cti, o
-                    elif status == "unknown" and "lustre" in kept \
-                            and len(pending) < PENDING_MAX:
-                        pending.append([txs + [tx], nxt, users, kept, 0])
             elif task == "reach":
                 lus = invs.checks_for(target_users).reach_check(target)
                 if b < _kind2_floor(lus):

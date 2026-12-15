@@ -33,11 +33,14 @@ The states (`Completion.candidates`), in alternating batches:
   with a debt, collateral and an accrued index come early, without naming these fields."""
 from __future__ import annotations
 
+import itertools
+import math
+import os
 import time
 from collections import deque
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Deque, Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Deque, Dict, Iterator, List, Optional, Tuple
 
 import z3
 
@@ -46,12 +49,14 @@ from . import direct as D
 from . import lustre as L
 from . import syntax as S
 from .concrete import state_literal
+from .enumeration import free
 from .encode_trans import (BLOCKS, REVERT, ST, TX, addr_const, base_type, default_value,
                            param_var, proc_const)
-from .fuzz import GUIDED_RANDOM, GUIDED_TRIES, MAX_STEPS, _key, _number, locations
+from .fuzz import (GUIDED_RANDOM, GUIDED_TRIES, INT_DOMAIN, MAX_STEPS, RETRIES, _key,
+                   _number, locations)
 from .lustre_subst import eq
 from .model import System
-from .reference import State, Tx
+from .reference import FormulaEvaluator, State, Tx
 
 # z3's limit per query: they took 14-50 ms on the lending families (2026-11-05); 11 of about
 # 60,000 were undecided within 2 s
@@ -59,6 +64,17 @@ QUERY_SECONDS = 2.0
 # the time of a batch of random traces from which the states with new keys are taken: the
 # fuzzer makes thousands of states per second, and a state costs about 0.5 s of queries
 SELECT_SECONDS = 2.0
+# the search towards the premise of the property (`premise`; `verify._rounds` uses it for the
+# properties that the enumeration covers); off with KINDHML_PREMISE_COMPLETION=0
+PREMISE = os.environ.get("KINDHML_PREMISE_COMPLETION", "1") != "0"
+# random walks from the states that satisfy the premise (`Completion._region`): their length,
+# the seeds kept, and the time of a batch of walks
+REGION_STEPS = 4
+REGION_SEEDS = 1000
+REGION_SECONDS = 1.0
+# walks of the fuzzer towards the premise (`_PremiseDistance`, the source "premise" of
+# `Completion.candidates`); off with KINDHML_PREMISE_DISTANCE=0
+PREMISE_DISTANCE = os.environ.get("KINDHML_PREMISE_DISTANCE", "1") != "0"
 
 
 def applicable(e: S.Expr) -> bool:
@@ -76,6 +92,107 @@ def applicable(e: S.Expr) -> bool:
                     return False
         return True
     return visit(e, True)
+
+
+def _state_predicate(e: S.Expr) -> bool:
+    """e is about one state: no modality, quantifier, `old`, `lastReverted` or
+    `block.number`."""
+    if isinstance(e, (S.Modal, S.Quant, S.Old, S.Reverted, S.BlockNum)):
+        return False
+    for name in getattr(e, "__dataclass_fields__", ()):
+        v = getattr(e, name)
+        for y in (v if isinstance(v, tuple) else (v,)):
+            if isinstance(y, S.Expr) and not _state_predicate(y):
+                return False
+    return True
+
+
+def premise(prop: S.Property) -> Optional[S.Expr]:
+    """The premise of a property `forall u . A1 -> forall v . A2 -> ... -> C`, with the Ai
+    about one state: `exists u . exists v . A1 && A2 && ...`, without the quantifiers whose
+    variable does not occur in the Ai (often a method and its arguments); None if there is no
+    such antecedent. Every counterexample satisfies it at its state (the negation of the
+    property is `exists u . A1 && exists v . A2 && ... && !C`; dropping a quantifier only
+    weakens it), and it has no modality and no quantifier over the arguments of calls, so the
+    solver decides it at once where the negation of the property has them (lending-amm int
+    Liquidation_attack_any: universals over methods and calldataargs records)."""
+    qs, parts, e = [], [], prop.formula
+    while True:
+        if isinstance(e, S.Quant) and e.kind == "forall":
+            qs.append(e)
+            e = e.body
+        elif isinstance(e, S.BinOp) and e.op == "->" and _state_predicate(e.left):
+            parts.append(e.left)
+            e = e.right
+        else:
+            break
+    if not parts:
+        return None
+    body = parts[0]
+    for x in parts[1:]:
+        body = S.BinOp("&&", body, x)
+    for q in reversed(qs):
+        if q.var in free(body):
+            body = S.Quant("exists", q.var, q.type, body, nullable=q.nullable)
+    return body
+
+
+def _conjuncts(e: S.Expr) -> List[S.Expr]:
+    if isinstance(e, S.BinOp) and e.op == "&&":
+        return _conjuncts(e.left) + _conjuncts(e.right)
+    return [e]
+
+
+# how far x op y is from holding (0: it holds), for numbers
+_GAPS = {"<": lambda x, y: 0 if x < y else x - y + 1,
+         "<=": lambda x, y: max(0, x - y),
+         ">": lambda x, y: 0 if x > y else y - x + 1,
+         ">=": lambda x, y: max(0, y - x),
+         "==": lambda x, y: abs(x - y),
+         "!=": lambda x, y: 0 if x != y else 1}
+
+
+class _PremiseDistance:
+    """The distance of a state to the premise `exists u . A1 && ... && Ak` (`premise`): the
+    least, over the values of u, of the sum over the conjuncts of 0 if it holds, else 1 plus,
+    for a comparison of numbers, its gap relative to the larger value (at most 1), as the
+    branch distance of search-based testing. 0 exactly at the states of the premise (with
+    the bounded domains of the evaluator for u: addresses in our families)."""
+
+    def __init__(self, goal: S.Expr, evaluator: FormulaEvaluator):
+        self.ev = evaluator
+        qs, e = [], goal
+        while isinstance(e, S.Quant) and e.kind == "exists":
+            qs.append(e)
+            e = e.body
+        self.names = [q.var for q in qs]
+        self.domains = [evaluator.values(q.type) for q in qs]
+        self.parts = _conjuncts(e)
+
+    def __call__(self, st: State) -> float:
+        best = math.inf
+        for vals in itertools.product(*self.domains):
+            env, d = dict(zip(self.names, vals)), 0.0
+            for p in self.parts:
+                d += self._part(p, [st], env)
+                if d >= best:
+                    break
+            if d < best:
+                best = d
+                if best == 0:
+                    break
+        return best
+
+    def _part(self, p: S.Expr, seq, env) -> float:
+        try:
+            if isinstance(p, S.BinOp) and p.op in _GAPS:
+                x, y = self.ev.eval(p.left, seq, env), self.ev.eval(p.right, seq, env)
+                if _number(x) and _number(y):
+                    gap = _GAPS[p.op](x, y)
+                    return 0.0 if gap <= 0 else 1.0 + min(1.0, gap / max(1, abs(x), abs(y)))
+            return 0.0 if self.ev.eval(p, seq, env) else 1.0
+        except (ZeroDivisionError, KeyError, TypeError, ValueError):
+            return 2.0
 
 
 def distance(st: State, target: Dict[tuple, object]) -> float:
@@ -146,6 +263,32 @@ class _Translator(D._Translator):
         return super()._run(e, env)
 
 
+class _Substitution:
+    """The values of the fields of a concrete state for the symbols of the queries, for
+    `z3.substitute` on every query of the state. The sorts are checked once here; z3.substitute
+    checks them at each call, in Python: on lending-amm int Liquidation_attack_any (2 users,
+    198 queries a state), 0.14 s a state against 0.015 s with this, with equal results
+    (2026-12-15)."""
+
+    def __init__(self, pairs: List[Tuple[z3.ExprRef, z3.ExprRef]]):
+        for a, b in pairs:
+            if not a.sort().eq(b.sort()):
+                raise z3.Z3Exception(f"substitution of {a} by {b}: sorts differ")
+        self.pairs = pairs                  # kept: the arrays refer to their terms
+        n = len(pairs)
+        self.n = n
+        self.frm, self.to = (z3.z3.Ast * n)(), (z3.z3.Ast * n)()
+        for i, (a, b) in enumerate(pairs):
+            self.frm[i], self.to[i] = a.as_ast(), b.as_ast()
+
+    def apply(self, f: z3.ExprRef) -> z3.ExprRef:
+        if not self.n:
+            return f
+        # as z3.substitute, without its checks
+        return z3.z3._to_expr_ref(z3.z3.Z3_substitute(f.ctx_ref(), f.as_ast(), self.n,
+                                                      self.frm, self.to), f.ctx)
+
+
 @dataclass
 class _Query:
     contract: str
@@ -168,15 +311,21 @@ def _python(v: z3.ExprRef):
 
 class Completion:
     """The completion queries of a property with the users of `checks` (see the module
-    docstring), and the states of the fuzzer still to complete."""
+    docstring), and the states of the fuzzer still to complete. With `goal` (`premise`), the
+    queries look for a transaction after which the goal holds, instead of the negation of the
+    property; the exact check of the caller decides the property at the new state."""
 
-    def __init__(self, checks, prop: S.Property):
-        self.checks, self.prop = checks, prop
+    def __init__(self, checks, prop: S.Property, goal: Optional[S.Expr] = None):
+        self.checks, self.prop, self.goal = checks, prop, goal
         self.system: System = checks.enc.system
         self.tr = _Translator(D.Declarations.of(checks._program()))
         self.s, s2 = D._Sym("s", ST), D._Sym("s2", ST)
         env = D._Env({"s": self.s, "s2": s2})
-        not_phi = z3.Not(self.tr.run(checks.fenc.prop(prop, L.Var("s2")), env))
+        if goal is None:
+            not_phi = z3.Not(self.tr.run(checks.fenc.prop(prop, L.Var("s2")), env))
+        else:                   # no guard: the states of the fuzzer have every contract
+            not_phi = self.tr.run(checks.fenc.prop(S.Property(prop.name, goal), L.Var("s2"),
+                                                   contracts=()), env)
         done = z3.Not(self.tr.field(s2, REVERT))
         self.queries: List[_Query] = []
         for c, p in self.system.methods:
@@ -197,7 +346,7 @@ class Completion:
                     self.queries.append(_Query(c.name, p.name, sender, ch,
                                                {n[2:]: v for n, v in variables.items()},
                                                z3.And(step, done, not_phi)))
-        self.read, self.balance = _reads(prop.formula)
+        self.read, self.balance = _reads(prop.formula if goal is None else goal)
         # the states taken, by key: at most `per_key` each, doubled when a batch finds no
         # state below it (the keys are finitely many: on lending_int_v4, 302 with 2 users,
         # all seen within 600 s)
@@ -208,18 +357,30 @@ class Completion:
         # states to complete, by source ("near": closest to the counterexample to induction,
         # "keys"), each with the index of its next query; and the states completed by source
         self.queues: Dict[str, Deque[Tuple[List[Tx], State, int]]] = {
-            "near": deque(), "keys": deque()}
-        self.completed: Dict[str, int] = {"near": 0, "keys": 0}
+            "near": deque(), "keys": deque(), "premise": deque()}
+        self.completed: Dict[str, int] = {"near": 0, "keys": 0, "premise": 0}
         self.resume: Optional[str] = None   # the source of a state not finished
+        # with a goal: the states that satisfy it (seeds of the random walks of `_region`),
+        # and the proposals of the walks
+        self.evaluator = FormulaEvaluator(self.system, INT_DOMAIN) if goal is not None else None
+        # and the distance to it, for the walks of the fuzzer towards it ("premise")
+        self.toward = (_PremiseDistance(goal, self.evaluator)
+                       if goal is not None and PREMISE_DISTANCE else None)
+        self.seeds: Deque[Tuple[List[Tx], State]] = deque(maxlen=REGION_SEEDS)
+        self.walks = 0
+        self.region_found = 0
+        self.fuzz_turn = 0                  # the walks of the fuzz task (`verify._rounds`)
 
     @staticmethod
-    def make(checks, prop: S.Property) -> Optional["Completion"]:
-        """The completion of `prop`, or None if it does not apply (`applicable`) or its
-        formula is outside the translation (e.g. records under quantifiers, mode "exists")."""
-        if not applicable(prop.formula):
+    def make(checks, prop: S.Property, goal: Optional[S.Expr] = None
+             ) -> Optional["Completion"]:
+        """The completion of `prop` (towards `goal` if given), or None if it does not apply
+        (`applicable`) or its formula is outside the translation (e.g. records under
+        quantifiers, mode "exists")."""
+        if not applicable(prop.formula if goal is None else goal):
             return None
         try:
-            return Completion(checks, prop)
+            return Completion(checks, prop, goal)
         except (D.NotApplicable, z3.Z3Exception, RecursionError, KeyError, ValueError):
             return None
 
@@ -288,10 +449,11 @@ class Completion:
             self.per_key *= 2
         return out
 
-    def _closest_states(self, fuzzer, stream: str, target: Dict[tuple, object],
+    def _closest_states(self, fuzzer, stream: str, measure: Callable[[State], float],
                         seconds: float) -> List[Tuple[List[Tx], State]]:
-        """The closest state to `target` (`distance`) of each trace of `stream` walking
-        towards it, as `Fuzzer._guided` does, within `seconds`, if not taken before."""
+        """The closest state (least `measure`: the distance to a counterexample to induction,
+        or to the premise) of each trace of `stream` walking towards it, as `Fuzzer._guided`
+        does, within `seconds`, if not taken before."""
         methods = [(c, p) for c, p in self.system.methods if p.name != S.CONSTRUCTOR]
         out = []
         end = time.time() + seconds
@@ -300,7 +462,7 @@ class Completion:
             if start is None:
                 continue
             txs, st = start
-            best = (distance(st, target), txs, st)
+            best = (measure(st), txs, st)
             for _ in range(MAX_STEPS):
                 if time.time() >= end:
                     break
@@ -309,7 +471,7 @@ class Completion:
                     tx = fuzzer.transaction(*fuzzer.rnd.choice(methods), st)
                     nxt = fuzzer.interp.step(st, tx)
                     if not nxt.revert:
-                        steps.append((distance(nxt, target), tx, nxt))
+                        steps.append((measure(nxt), tx, nxt))
                 if not steps:
                     break
                 d, tx, st = (fuzzer.rnd.choice(steps) if fuzzer.rnd.random() < GUIDED_RANDOM
@@ -334,6 +496,47 @@ class Completion:
                and (not isinstance(v, str) or v in addresses)}
         return out or None
 
+    def _holds(self, st: State) -> bool:
+        """The goal at st (bounded evaluation: its quantifiers are over addresses in our
+        families; over numbers it may miss a witness, which only loses a seed)."""
+        try:
+            return bool(self.evaluator.holds(self.goal, [st]))
+        except (ZeroDivisionError, KeyError, TypeError):
+            return False
+
+    def _seed(self, txs: List[Tx], st: State) -> None:
+        if self.goal is not None and self._holds(st):
+            self.seeds.append((txs, st))
+
+    def _region(self, fuzzer, seconds: float) -> List[Tuple[List[Tx], State, Tx]]:
+        """Random walks of `REGION_STEPS` transactions from the seeds, in turn, within
+        `seconds`: each new state of a walk that satisfies the goal is proposed (prefix,
+        state, transaction) and becomes a seed. The solver reaches the states of the premise,
+        which random traces rarely do; the walks then vary them cheaply (the interpreter
+        runs thousands of transactions per second), and the exact check decides each."""
+        methods = [(c, p) for c, p in self.system.methods if p.name != S.CONSTRUCTOR]
+        out: List[Tuple[List[Tx], State, Tx]] = []
+        end = time.time() + seconds
+        while self.seeds and time.time() < end:
+            txs, st = self.seeds[self.walks % len(self.seeds)]
+            self.walks += 1
+            for _ in range(REGION_STEPS):
+                nxt = None
+                for _ in range(1 + RETRIES):
+                    tx = fuzzer.transaction(*fuzzer.rnd.choice(methods), st)
+                    nxt = fuzzer.interp.step(st, tx)
+                    if not nxt.revert:
+                        break
+                if nxt.revert:
+                    break
+                if _key(nxt) not in self.taken and self._holds(nxt):
+                    self.taken.add(_key(nxt))
+                    out.append((txs, st, tx))
+                    self.seeds.append((txs + [tx], nxt))
+                txs, st = txs + [tx], nxt
+        self.region_found += len(out)
+        return out
+
     # ------------------------------------------------------------------ queries
 
     def candidates(self, fuzzer, deadline: float,
@@ -357,18 +560,28 @@ class Completion:
         stream = f"complete:{self.prop.name}"
         target = self._target(guide)
         sources = ("near", "keys") if target else ("keys",)
+        if self.goal is not None:
+            sources = sources[:-1] + (("premise",) if self.toward is not None else ()) \
+                + ("keys", "region")
         while time.time() < deadline - 0.5:
             if self.resume is not None:     # a state not finished at the last call
                 source, self.resume = self.resume, None
             else:                           # the closest states first
                 source = sources[self.turn % len(sources)]
                 self.turn += 1
+            if source == "region":
+                yield from self._region(fuzzer, min(REGION_SECONDS,
+                                                    (deadline - time.time()) / 4))
+                continue
             queue = self.queues[source]
             if not queue:
                 seconds = min(SELECT_SECONDS, (deadline - time.time()) / 4)
                 if source == "near":
                     queue.extend((txs, st, 0) for txs, st in self._closest_states(
-                        fuzzer, f"{stream}:guided", target, seconds))
+                        fuzzer, f"{stream}:guided", lambda x: distance(x, target), seconds))
+                elif source == "premise":
+                    queue.extend((txs, st, 0) for txs, st in self._closest_states(
+                        fuzzer, f"{stream}:premise", self.toward, seconds))
                 if not queue:               # no new closest state: a state by key
                     source, queue = "keys", self.queues["keys"]
                 if not queue:
@@ -377,9 +590,12 @@ class Completion:
                 if not queue:
                     continue                # per_key was doubled, or the time is over
             txs, st, i = queue.popleft()
+            if i == 0:
+                self._seed(txs, st)         # a state of the fuzzer already in the premise
             literal = self.tr.run(state_literal(st, self.system, self.checks.enc), D._Env({}))
             pairs: List[Tuple[z3.ExprRef, z3.ExprRef]] = []
             self._pairs(self.s, literal, pairs)
+            pairs = _Substitution(pairs)
             for j in range(i, len(self.queries)):
                 left = deadline - time.time()
                 if left <= 0.5:
@@ -388,6 +604,11 @@ class Completion:
                     return
                 tx = self._ask(self.queries[j], pairs, min(QUERY_SECONDS, left))
                 if tx is not None:
+                    if self.goal is not None:
+                        nxt = fuzzer.interp.step(st, tx)
+                        if not nxt.revert:
+                            self.taken.add(_key(nxt))
+                            self._seed(txs + [tx], nxt)
                     yield txs, st, tx
             self.completed[source] += 1
 
@@ -399,8 +620,8 @@ class Completion:
             else:
                 out.append((a, b))
 
-    def _ask(self, q: _Query, pairs, seconds: float) -> Optional[Tx]:
-        f = z3.simplify(z3.substitute(q.formula, *pairs) if pairs else q.formula)
+    def _ask(self, q: _Query, pairs: "_Substitution", seconds: float) -> Optional[Tx]:
+        f = z3.simplify(pairs.apply(q.formula))
         if z3.is_false(f):
             return None
         solver = z3.Solver()
