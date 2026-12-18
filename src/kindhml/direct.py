@@ -16,7 +16,9 @@ nlqsat, in the memory scope of `kind2.run_command`:
 * a division a / b by a non-constant b becomes a fresh variable d of the innermost quantifier
   around it (or a free constant outside quantifiers), with the definition b != 0 -> b * d = a;
 * an if-then-else term ite(c, x, y) of a number type becomes a fresh variable v, with the
-  definition (c -> v = x) and (not c -> v = y).
+  definition (c -> v = x) and (not c -> v = y); one of integer sort is first taken out of the
+  atom around it (`lift_int_ites`), so that a variable of integer sort is not needed where
+  its branches are numerals.
 Each fresh variable is determined by its definition (for d, when b != 0), so the rewritten
 formula is equivalent to the original if, wherever a / b occurs, its value matters only when
 b != 0. This holds for the divisions of contract code, which the encoding guards with
@@ -413,6 +415,73 @@ class _Rewriter:
         return visit(body), new, defs
 
 
+def _int_ite(e: z3.ExprRef) -> bool:
+    return z3.is_app_of(e, z3.Z3_OP_ITE) and e.sort() == z3.IntSort()
+
+
+def _find_int_ite(atom: z3.ExprRef) -> Optional[z3.ExprRef]:
+    """An if-then-else term of integer sort in the arithmetic of `atom` (not inside its
+    Boolean subterms, nor under a quantifier), or None."""
+    seen = set()
+
+    def visit(x: z3.ExprRef) -> Optional[z3.ExprRef]:
+        if x.get_id() in seen or not z3.is_app(x) or z3.is_bool(x):
+            return None
+        seen.add(x.get_id())
+        if _int_ite(x):
+            return x
+        for k in x.children():
+            r = visit(k)
+            if r is not None:
+                return r
+        return None
+
+    for k in atom.children():
+        r = visit(k)
+        if r is not None:
+            return r
+    return None
+
+
+def lift_int_ites(f: z3.ExprRef) -> z3.ExprRef:
+    """f with every if-then-else term of integer sort taken out of the atom around it:
+    P(ite(c, a, b)) becomes ite(c, P(a), P(b)), an equivalence, and the new atoms are
+    simplified. At concrete states the branches are numerals (block numbers: a call that may
+    revert leaves the field lastBlock of lending_amm_real_v3 old or new), so the atoms fold
+    to true or false; `_Rewriter` would bind a variable of integer sort to the term, outside
+    the fragment of nlqsat (2026-12-18)."""
+    # by the id of a term, with the term itself: the bodies made by `substitute_vars` are
+    # temporary, and the id of a freed term is given to new ones
+    memo: Dict[int, Tuple[z3.ExprRef, z3.ExprRef]] = {}
+    fresh = itertools.count()
+
+    def visit(x: z3.ExprRef) -> z3.ExprRef:
+        if x.get_id() in memo:
+            return memo[x.get_id()][1]
+        out = x
+        if z3.is_quantifier(x):
+            xs = [z3.Const(f"{x.var_name(i)}__l{next(fresh)}", x.var_sort(i))
+                  for i in range(x.num_vars())]
+            body = z3.substitute_vars(x.body(), *reversed(xs))
+            new = visit(body)
+            if not new.eq(body):
+                out = z3.Exists(xs, new) if x.is_exists() else z3.ForAll(xs, new)
+        elif z3.is_app(x) and x.num_args() > 0:
+            kids = [visit(k) for k in x.children()]
+            if any(not a.eq(b) for a, b in zip(kids, x.children())):
+                out = x.decl()(*kids)
+            if z3.is_bool(out) and not any(z3.is_bool(k) for k in out.children()):
+                t = _find_int_ite(out)
+                if t is not None:
+                    c, a, b = t.children()
+                    out = z3.If(c, visit(z3.simplify(z3.substitute(out, (t, a)))),
+                                visit(z3.simplify(z3.substitute(out, (t, b)))))
+        memo[x.get_id()] = (x, out)
+        return out
+
+    return visit(f)
+
+
 def check_fragment(f: z3.ExprRef) -> None:
     """NotApplicable unless f is in pure real arithmetic for nlqsat: Booleans, reals, no
     division by a non-constant, no if-then-else of number type, no other function."""
@@ -457,7 +526,7 @@ class Query:
     def __init__(self, formula: z3.BoolRef, free: Dict[str, z3.ExprRef]):
         self.free = free
         rw = _Rewriter()
-        negation, new, defs = rw.formula(z3.Not(formula))
+        negation, new, defs = rw.formula(z3.Not(lift_int_ites(formula)))
         self.assertion = z3.simplify(z3.And(defs + [negation]))
         check_fragment(self.assertion)
         self.trivial = z3.is_false(self.assertion)

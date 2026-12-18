@@ -1710,3 +1710,80 @@ Liquidation_attack_exists (Sect. 7.12), undecided at 3,600 s.
 * In the tool (8 cores): the row is refuted in 185 s, by a state of the local search (3 users,
   19 transactions); 936 states of the premise were filtered out, 8 checked exactly.
   Tests: `tests/test_robustness.py`.
+
+### 7.14 Exact checks at a concrete state by splitting finite quantifiers (2026-12-18)
+
+With the local search, lending_amm_real_v3 Liquidation_attack_any (false) became undecided
+(3630 s; before: 1726 s and 3577 s). Its walks reach counterexamples within a minute, but no
+exact check decides one. The property has three modalities whose methods are variables, so
+Kind 2 gets one program with every triple of methods (3 users: 19 million characters, built
+in 40 s); at a counterexample state it was unknown after 900 s. Its states of the premise got
+1.5 s (Sect. 7.13), and the building of the program alone took 12-40 s.
+
+* `split.py` evaluates the property at a state of the interpreter in three values. The
+  interpreter computes the subformulas without modalities and without quantifiers over
+  numbers, runs the calls whose arguments are known, and enumerates the quantifiers over
+  addresses, booleans and methods. Any other subformula is a leaf. The quantifiers over
+  finite types of its leading block (all existential, or all universal) are taken out and
+  enumerated (∃x∃y.φ ⟺ ∃y∃x.φ, and so for ∀). A method variable that only
+  names the method of calls to one contract C ranges over the methods of C and one method of
+  another contract: the calls of the others revert, whatever their arguments. Once a method
+  is a constant, a record of arguments used only by its calls becomes its parameters (the
+  transition reads only these). Each case is decided by a witness of the bounded evaluation
+  (only where nothing below its quantifiers is sampled) or by z3 directly (`direct.py`) on its
+  encoding at the concrete states (`FormulaEncoder.at`: every next state substituted, since
+  fresh state variables would bring quantifiers over the block number).
+* `direct.lift_int_ites`: an if-then-else term of integer sort is taken out of the atom around
+  it (P(ite(c, a, b)) ⟺ ite(c, P(a), P(b))). After a call that may revert, the field
+  lastBlock is old or new; its branches are numerals, so the atoms fold, and no variable of
+  integer sort is needed (it is outside the fragment of nlqsat).
+* At the counterexample state, the split has 126 cases, all decided by z3 (about 0.2 s each),
+  and finds the property false in 41 s. On lending_real_v3 Liquidation_attack_any, whose three
+  calls go to one contract with 11 methods, it has about 1300 cases, and Kind 2 decides the
+  counterexample state in 41 s (8 s to build the program).
+* `split_or_kind2` (real programs, properties with modalities whose methods are variables):
+  the split and Kind 2. The split has the part (its decisions + 1/8) / (all decisions + 1)
+  of the time (`split_part`): Kind 2 is the default, and the split earns its part by
+  deciding states. The method with the larger part goes first, with its part; the other
+  has the rest. On lending_amm_real_v3 Liquidation_attack_any the split decides most states
+  at once (169 in 38 s), and Kind 2 none; on lending_real Liquidation_attack_any the split
+  decided none in 338 s (about 1300 cases), and Kind 2 decides the counterexample in 19 s.
+  With parts by the time per decision of each method, two methods that had decided nothing
+  shared the time evenly: on lending_real, the split took the whole budget of the second
+  check of the counterexample, which Kind 2 decided a round later (317-319 s for the row;
+  150 s with `KINDHML_SPLIT=0`, the same version otherwise).
+* A Kind 2 program is not built in `split_or_kind2` with less time left than the last one
+  took to build; the first one is built under the deadline of the check
+  (`lustre_subst.DEADLINE`; before, it took 34 s of a 15 s check), and if it is not done,
+  the time spent is a lower bound for the next. The split has all the time when Kind 2
+  would not run in its part (in a run on lending_amm_real_v3, half of the budget of each
+  undecided state was left unused). An undecided state that waits in `pending` while Kind 2
+  is preferred gets its Kind 2 program then (`keep_program`), as every exact check did
+  before the split.
+* The states of the premise get the time left while the split is preferred, else 1.5 s as
+  before: on lending_real, the filter lets nearly every state of the premise through.
+* The checks of one state resume: the decided cases are kept (`Splitter.known`, by the
+  states, the case and its values; at most 100 000), so a state proposed again, or checked
+  again from `pending`, goes on with the cases left. On lending_amm_real_v3, its states of
+  the premise came back with budgets of 14, 7 and 3 s, each too short for the 126 cases.
+* A method variable becomes a constant in its calls with arguments even when it has other
+  uses (`substitute_calls`; a comparison reads the environment): with
+  f == Lending.deposit0 || ... in lending_simple_real Net_worth_preserved, the calls kept
+  the variable, their records were not expanded, and 54 of 270 cases were undecided.
+* Blocks of universal quantifiers are split as the existential ones: the finite quantifiers
+  of the leading block of a leaf are enumerated (a conjunction), and a universal record
+  becomes universal parameters. Before, each case of lending_simple_real
+  Health_non_interference (forall f . forall args) was left to the encoder, which rejects a
+  record that is not the argument of a call whose method is a variable, and so were the
+  cases of Net_worth_preserved with a parameter of type address (`transfer0(to, n)`).
+* A record shared by calls to several procedures becomes the parameters of all of them,
+  each call taking those of its procedure (a record holds the parameters of each procedure
+  apart). On lending_amm_real No_theft (Tokens.f(args), AMM.g(args), Lending.h(args)),
+  1720 of 1738 cases were undecided before. (Added after the full run of 2026-12-18; of its
+  tasks, it changes only the three No_theft rows of lending-amm-real, run again with it:
+  valid in 44-51 s.)
+* A cross-check against Kind 2 at states of random traces (2 users; lending-simple-real,
+  lending-real, two-amms-real, lending-amm-real, all versions; runs/scratch-20261217/rob,
+  x21_diff.py): at the 38 states decided by both, they agree (36 true, 2 false), and no
+  property valid by the ground truth was found false at a state.
+  Tests: `tests/test_split.py`.

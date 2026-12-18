@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import math
 import os
 import time
 from dataclasses import dataclass, field, replace
@@ -19,7 +20,7 @@ from . import lustre_subst
 from . import numwit
 from . import parallel
 from . import solvers
-from .encode_formula import EncodingTimeout, FormulaEncoder
+from .encode_formula import EncodingTimeout, FormulaEncoder, _has_method_variable
 from .encode_trans import BALANCE, Encoder, param_var, proc_const, summed_maps
 from .errors import KindHMLError
 from .concrete import (describe_tx, python_value, state_from_values, state_literal,
@@ -31,6 +32,7 @@ from . import chains
 from . import enumeration
 from . import extend
 from . import robust
+from .split import Splitter
 from .fuzz import Fuzzer, has_witness, locations, weakened as fuzz_weakened
 from .invariants import (UNGUARDED, Checks, describe_state, final_values, python_constant,
                          state_values, unguarded_variants)
@@ -1333,6 +1335,21 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
     # (`extend.premise_test`, DESIGN.md Sect. 7.12); with the enumeration, its quick runs
     # decide such states already
     premise_tests: Dict[int, Optional[Callable]] = {}
+    # the exact checks at the states of the interpreter by splitting the finite quantifiers
+    # (`split.py`), on real programs, for properties with modalities whose methods are
+    # variables: Kind 2 gets them as one large program (lending_amm_real_v3
+    # Liquidation_attack_any, 3 users: 19 million characters, encoded in 40 s, unknown after
+    # 900 s at a counterexample state, which the split decides in 41 s, 2026-12-18)
+    split_concrete = (SPLIT and enum_formula is None
+                      and _has_method_variable(prop.formula))
+    splitters: Dict[int, Splitter] = {}          # by `Checks` (number of users)
+    # the time of the last encoding of an exact check for Kind 2, by `Checks`: a check with
+    # less time left does not start one (it is not bounded by the budget: 12-40 s on
+    # lending_amm_real, for exact checks of 1.5 s)
+    encoding_seconds: Dict[int, float] = {}
+    # the time spent by the exact checks of `split_or_kind2` and their decisions, by
+    # `Checks` and method
+    exact_costs: Dict[int, Dict[str, list]] = {}
 
     def outside_premise(m: int, st) -> bool:
         """Whether st, a state with m users, is outside the premise of the property: then it
@@ -1355,10 +1372,14 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
         the time left. With `cheap` (the many states of the search towards the premise,
         `extend.py`, most of which satisfy the property), the enumeration only; without
         `enum`, no enumeration (it was undecided there). Its Kind 2 program is kept in `kept`,
-        if given, for a later check of the same state."""
+        if given, for a later check of the same state. On a real program, for a property
+        with modalities whose methods are variables: the split of its finite quantifiers
+        (`split.py`) and Kind 2, in the order of `split_or_kind2`."""
         end = time.time() + budget
         status, s = "inapplicable", ""
         state = kept.get("state") if kept is not None else None
+        if split_concrete and state is not None:
+            return split_or_kind2(checks, literal, state, end, kept)
         enum = enum and enum_formula is not None and state is not None
         if enum:
             # a few runs of the interpreter first: they decide most states at once (most
@@ -1389,19 +1410,114 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                                         deadline=time.time() + (end - time.time()) / 2)
             if r is not None:
                 return ("valid" if r else "invalid"), "enumeration"
-        left = end - time.time()
         # Kind 2 only outside the fragment: it decided none of these checks in our runs
-        if status == "inapplicable" and left > 1:
-            if kept is None or "lustre" not in kept:
-                lus = checks.concrete_check(prop, literal)
-                if kept is not None:
-                    kept["lustre"] = lus
-            lus = kept["lustre"] if kept is not None else lus
-            left = end - time.time()        # the encoding took some (12-15 s on lending)
-            status, s = "unknown", ""
-            if left > 1:
-                status, _, s = _free_run(lus, [prop.name], left, free_solvers)
+        if status == "inapplicable":
+            return kind2_exact(checks, literal, end, kept)
         return status, s
+
+    def kind2_exact(checks: Checks, literal: L.LExpr, end: float, kept: Optional[dict],
+                    short: bool = False) -> Tuple[str, str]:
+        """The exact check by Kind 2, until `end`. With `short` (`split_or_kind2`), its
+        program is not made with less time left than the last one took (`encoding_seconds`);
+        otherwise it is, and kept for a later check of the state (`pending`)."""
+        left = end - time.time()
+        if left <= 1:
+            return "unknown", ""
+        if kept is None or "lustre" not in kept:
+            if short and left < encoding_seconds.get(id(checks), 0.0):
+                return "unknown", ""
+            t = time.time()
+            saved = lustre_subst.DEADLINE
+            if short:
+                # the first program may take longer than the budget (34 s for 15 s on
+                # lending_amm_real_v3 Liquidation_attack_any): the encoders stop at `end`,
+                # and the time is a lower bound for the next one
+                lustre_subst.DEADLINE = min(saved or math.inf, end)
+            try:
+                lus = checks.concrete_check(prop, literal)
+            except EncodingTimeout:
+                if not short or saved is not None and time.time() >= saved:
+                    raise
+                encoding_seconds[id(checks)] = max(encoding_seconds.get(id(checks), 0.0),
+                                                   time.time() - t)
+                return "unknown", ""
+            finally:
+                lustre_subst.DEADLINE = saved
+            encoding_seconds[id(checks)] = time.time() - t
+            if kept is not None:
+                kept["lustre"] = lus
+        lus = kept["lustre"] if kept is not None else lus
+        left = end - time.time()        # the encoding took some (12-15 s on lending)
+        if left <= 1:
+            return "unknown", ""
+        status, _, s = _free_run(lus, [prop.name], left, free_solvers)
+        return status, s
+
+    def split_part(checks: Checks) -> float:
+        """The part of the time of the split in `split_or_kind2` (by `Checks`): (its
+        decisions + SPLIT_PRIOR) / (all decisions + 1). Kind 2 is the default, and the split
+        earns its part by deciding states."""
+        costs = exact_costs.setdefault(id(checks), {"split": [0.0, 0], "kind2": [0.0, 0]})
+        return (costs["split"][1] + SPLIT_PRIOR) / (costs["split"][1] + costs["kind2"][1] + 1)
+
+    def split_or_kind2(checks: Checks, literal: L.LExpr, state, end: float,
+                       kept: Optional[dict]) -> Tuple[str, str]:
+        """The exact check of a state of the interpreter by the split (`split.py`) and by
+        Kind 2: first the one with the larger part (`split_part`), with its part of the time,
+        then the other with the rest. On lending_amm_real_v3 Liquidation_attack_any, Kind 2
+        decides no state (19 million characters, unknown after 900 s at a counterexample
+        that the split decides in 41 s), and the split decides most states at once (169 in
+        38 s); on lending_real, whose calls all go to one contract with 11 methods, the split
+        has about 1300 cases and decided no state in 338 s, and Kind 2 decides the
+        counterexample in 19 s (2026-12-18).
+
+        Parts by the time per decision of each method, (time + 1 s) / (decisions + 1),
+        shared the time evenly between two methods that decided nothing yet: on
+        lending_real Liquidation_attack_any, the split took the whole budget of the second
+        check of the counterexample, and Kind 2 decided it a round later (317-319 s for the
+        row; 150 s with KINDHML_SPLIT=0, the same version otherwise, 2026-12-18)."""
+        costs = exact_costs.setdefault(id(checks), {"split": [0.0, 0], "kind2": [0.0, 0]})
+        part = split_part(checks)
+        order = ("split", "kind2") if part >= 0.5 else ("kind2", "split")
+        first = max(part, 1 - part)
+        for k, method in enumerate(order):
+            left = end - time.time()
+            if left <= 1:
+                break
+            # the split has all the time when Kind 2 would not run in its part (no program
+            # yet, and less time than the last one took to build): on
+            # lending_amm_real_v3 Liquidation_attack_any, half of the budget of every
+            # undecided state was left unused so (2026-12-18)
+            alone = (method == "split" and (kept is None or "lustre" not in kept)
+                     and left * (1 - first) < encoding_seconds.get(id(checks), 0.0))
+            until = time.time() + (left * first if k == 0 and not alone else left)
+            t = time.time()
+            if method == "split":
+                if id(checks) not in splitters:
+                    splitters[id(checks)] = Splitter(checks)
+                r = splitters[id(checks)].check(prop, state, until - time.time())
+                status, s = (("unknown", "") if r is None
+                             else (("valid" if r else "invalid"), SPLIT_SOLVER))
+            else:
+                status, s = kind2_exact(checks, literal, until, kept, short=True)
+            costs[method][0] += time.time() - t
+            if status in ("valid", "invalid"):
+                costs[method][1] += 1
+                return status, s
+        return "unknown", ""
+
+    def keep_program(checks: Checks, kept: dict):
+        """Before an undecided state of `split_or_kind2` waits in `pending`: its Kind 2
+        program, built now while Kind 2 is the method preferred, so that its next checks
+        only run it. As before the split, when every exact check built its program whatever
+        its budget: on lending_real Liquidation_attack_any, a counterexample takes 8 s to
+        build and 19 s to run; built in its next check, it was decided a round later (the
+        rounds double: 316-319 s for the row, against 147-152 s, 2026-12-18)."""
+        if split_concrete and "lustre" not in kept and kept.get("literal") is not None \
+                and split_part(checks) < 0.5:
+            t = time.time()
+            kept["lustre"] = checks.concrete_check(prop, kept["literal"])
+            encoding_seconds[id(checks)] = time.time() - t
 
     robustness: Dict[int, robust.Robustness] = {}      # by `Checks` (number of users)
 
@@ -1428,7 +1544,15 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
             if not robustness[id(checks)].negative(prop.formula, st):
                 return "unknown", ""
             kept["literal"] = state_literal(st, checks.enc.system, checks.enc)
-            return exact(checks, kept["literal"], min(budget, PREMISE_EXACT_SECONDS), kept)
+            # the split check (`split.py`) has the time left while it is the method preferred
+            # (`split_or_kind2`): its cost is bounded by its cases (126 on lending_amm_real_v3
+            # Liquidation_attack_any, 41 s), and it decides most states that the filter lets
+            # through fast (0.2 s). Not while Kind 2 is preferred: on lending_real
+            # Liquidation_attack_any, the filter let nearly every state of the premise
+            # through, and each check of Kind 2 builds a program (8 s)
+            full = split_concrete and split_part(checks) >= 0.5
+            return exact(checks, kept["literal"],
+                         budget if full else min(budget, PREMISE_EXACT_SECONDS), kept)
         status, s = exact(checks, None, budget, kept, cheap=True)
         if status == "unknown" and end - time.time() > 1 \
                 and fuzzer.violates(prop, st, end - time.time()) and end - time.time() > 1:
@@ -1986,8 +2110,11 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                             if o.status == "invalid":
                                 return o
                             o.cti, last = last.cti, o       # it does not extend: go on
-                        elif status == "unknown" and "lustre" in kept \
+                        elif status == "unknown" and (
+                                "lustre" in kept
+                                or split_concrete and kept.get("literal") is not None) \
                                 and len(pending) < PENDING_MAX:
+                            keep_program(checks, kept)
                             pending.append([txs, st, m, kept, 0])
             elif task == "extend":
                 # states of the fuzzer completed by one transaction found by the solver
@@ -2039,8 +2166,11 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                             if o.status == "invalid":
                                 return o
                             o.cti, last = last.cti, o
-                        elif status == "unknown" and "lustre" in kept \
+                        elif status == "unknown" and (
+                                "lustre" in kept
+                                or split_concrete and kept.get("literal") is not None) \
                                 and len(pending) < PENDING_MAX:
+                            keep_program(checks, kept)
                             pending.append([txs + [tx], nxt, users, kept, 0])
             elif task == "reach":
                 lus = invs.checks_for(target_users).reach_check(target)
@@ -2477,6 +2607,11 @@ def _repeated(search: Callable, fuzzer: Fuzzer, end: float):
 # (`premise_state`): on lending_amm_real_v2, z3 decided its counterexamples in 0.5 s, and most
 # other states stayed undecided after 5 s (2026-12-16)
 PREMISE_EXACT_SECONDS = 1.5
+# the exact checks by splitting the finite quantifiers (`split.py`); KINDHML_SPLIT=0 turns
+# them off
+SPLIT = os.environ.get("KINDHML_SPLIT", "1") != "0"
+SPLIT_SOLVER = "z3/nlqsat/split"
+SPLIT_PRIOR = 1 / 8                 # the part of the split before it decides a state
 DIRECT_SOLVER = "z3/nlqsat"         # the solver of the checks of `direct.py`
 DIRECT_EXACT_SECONDS = 5.0          # at most for an exact check at a concrete state by z3
 

@@ -548,6 +548,14 @@ class Checks:
                           comment=f"{prop.name} at a concrete state")
         return self._render(prog, node)
 
+    def concrete_part(self, e: S.Expr, states: Sequence[L.LExpr],
+                      env: Dict[str, L.LExpr]) -> Query:
+        """The check by z3 directly of a part e of a property at concrete states (record
+        literals, the last the current one), its free variables bound by `env` (`split.py`).
+        Raises `direct.NotApplicable` outside the fragment of `direct.py`."""
+        [query] = self.direct_queries([self.fenc.at(e, states, env)], free_state=False)
+        return query
+
     def concrete_goal(self, prop: S.Property, state: L.LExpr) -> L.LExpr:
         """The formula of `concrete_check`."""
         return self._property(prop, state)

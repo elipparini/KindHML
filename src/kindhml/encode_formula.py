@@ -119,6 +119,8 @@ class FormulaEncoder:
         self._levels_cache: Dict[Tuple[str, str], Tuple[int, Dict[int, L.LExpr]]] = {}
         self._fresh = 0
         self._copies = 1          # copies made by the expanded method quantifiers around
+        # `at`: every next state substituted (the checks of `direct.py` share subterms)
+        self._substitute_all = False
         # reduction by symmetry (`symmetric` of `prop`): the users bound by the reduced
         # address quantifiers around, or None where there is no reduction
         self._sym: Optional[List[str]] = None
@@ -151,6 +153,25 @@ class FormulaEncoder:
         every reachable state, so without the guard on construction. `symmetric` as for
         `prop`."""
         f = self._top(e, Node(state), symmetric)
+        return self.inliner.run(f, {}) if self.mode in ("levels", "inline") else f
+
+    def at(self, e: S.Expr, states: Sequence[L.LExpr], env: Dict[str, L.LExpr]) -> L.LExpr:
+        """Φ(e) at the last of `states`, each the parent of the next (for old(...)), with the
+        free variables of e bound by `env`: a part of a property at concrete states, without
+        the guard on construction (`split.py`). Every next state is substituted, without the
+        bounds INLINE_BOUND and LAST_BOUND, which keep the text of Kind 2 small: the
+        translation of `direct.py` shares subterms, and fresh state variables would bring
+        quantifiers over the integer fields (the block number), outside its fragment."""
+        self._fresh = 0
+        node = None
+        for s in states:
+            node = Node(s, node)
+        saved, self._sym, self._substitute_all = self._sym, None, True
+        try:
+            f = self.phi(e, node, dict(env))
+        finally:
+            self._sym, self._substitute_all = saved, False
+            self._fv = {}
         return self.inliner.run(f, {}) if self.mode in ("levels", "inline") else f
 
     def _top(self, e: S.Expr, node: Node, symmetric: bool) -> L.LExpr:
@@ -349,7 +370,7 @@ class FormulaEncoder:
         elif self.mode == "inline":
             nxt_term = self.trans_term(e, node.state, tx)
             bound = INLINE_BOUND if _has_method_variable(e.body) else LAST_BOUND
-            if tree_size(nxt_term) > bound:
+            if not self._substitute_all and tree_size(nxt_term) > bound:
                 # a large next state gets fresh variables s' with s' = next state: equivalent
                 # since Trans is a function; the nested modalities and old(...) then use s'. A
                 # next state that a nested modality takes as input multiplies its size (as a
