@@ -1627,3 +1627,45 @@ the premise never acted: with the checks as above, the random search had no time
 With 8 cores and 3600 s (one run), the row is refuted in 457 s, by a walk state of 58
 transactions with 2 users, checked in the walk search itself (not through the list); the
 time would also fit a 600 s limit, so the cores made the difference.
+
+### 7.12 Magnitudes of random reals, and the premise before the exact checks (2026-12-17)
+
+`fuzz.MAGNITUDE`, `extend.premise_test`, `outside_premise` in `verify._rounds`; switches
+KINDHML_FUZZ_MAGNITUDE=0 and KINDHML_PREMISE_FILTER=0. Found on lending_amm_real_v2
+Liquidation_attack_exists (a fee on the AMM), undecided at 3600 s (LENDING-AMM.md Sect. 9.5).
+
+* Its counterexamples need two amounts of different orders: the collateral of the borrower at
+  most about 0.2-0.8% of the T1 of the attacker (then the fees of the sale and of the purchase
+  back exceed what the liquidation can gain). The random real numbers were in [0, 40], with
+  denominators 1, 2, 4 (or taken from the state): among the 7 states of the premise in 600 s
+  of traces (2 users), the smallest ratio was 0.33. Now a real number not taken from the state
+  is multiplied, with probability 0.4, by 10^k, k in {-3, -2, -1, 1, 2, 3}: 10 states of the
+  premise in 600 s, 8 of them counterexamples. Integers are unchanged.
+* The magnitudes apply to every other trace only (`Fuzzer._start`): when the fuzzer draws real
+  numbers, the trace 2k of a stream is the trace k of the fuzzer without magnitudes (the same
+  seed and draws), and the trace 2k + 1 has magnitudes. So a state that the fuzzer without
+  magnitudes reaches in k traces is reached in 2k: the magnitudes at most double the traces
+  needed, whatever the property. With magnitudes in every trace (first version), a trace
+  with j random real numbers had none scaled with probability 0.6^j, and the scaled ones
+  mostly reverted: on lending_amm_real (4 users, 200 traces) no borrow succeeded, against 9
+  without magnitudes; the filter of the generated invariants (`invgen.generate`, 2 s) kept 96
+  candidates instead of 75, the extra ones false (e.g. sum(Lending.debt) <= AMM.r0), and
+  Liquidation_attack_exists, valid in 1,797 s on 2026-12-15, stayed unknown in 3,600 s. The
+  filter now runs twice as long when the traces alternate, so that it sees about as many
+  traces without magnitudes as before. This adds about 2 s to the real tasks that end early
+  (amm_real Arbitrage_exists: 8.5 s, and 6.5 s with KINDHML_FUZZ_MAGNITUDE=0; 2026-12-18).
+* For a property with an existential over numbers, every new state of the random search is a
+  candidate (the bounded evaluation misses the witnesses), and its exact check took about 0.6
+  s even where the premise is false: all 3,183 exact checks of a run of that row (1200 s, 4
+  cores) were at such states. The fuzz task now first evaluates the premise of the property
+  (Sect. 7.11) by the interpreter, and skips a state where it is false: such a state is no
+  counterexample (Lemma of Sect. 7.11). Only when the evaluation is exact (quantifiers over
+  addresses, booleans, methods) and for properties that the enumeration does not cover (its
+  quick runs decide these states already).
+* On that row, with both changes and magnitudes in every trace, the tool found a
+  counterexample in 438 s (2 users, 10 transactions, 3 exact checks); with the magnitudes
+  only, it stayed undecided (3,217 exact checks, all outside the premise). With the
+  alternation, it stayed undecided at 3,600 s: the counterexamples are rare in random traces
+  (with 600 s of traces of the fuzzer alone: 0-2 counterexample states, with or without the
+  alternation), and the 438 s were an early hit of the fixed sequence of seeds. Sect. 7.13
+  decides it. Tests: `tests/test_fuzz_magnitudes.py`, `tests/test_premise_filter.py`.

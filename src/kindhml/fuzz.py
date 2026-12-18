@@ -63,6 +63,12 @@ CTOR_PASSES = os.environ.get("KINDHML_FUZZ_CTOR_PASSES", "1") != "0"
 # new transactions drawn after a random transaction that reverted, at most, before the step is
 # given up (`Fuzzer.traces`); KINDHML_FUZZ_RETRIES=0: none, as before 2026-12-14
 RETRIES = int(os.environ.get("KINDHML_FUZZ_RETRIES", "4"))
+# in a trace with magnitudes (the odd traces of a stream, when the fuzzer draws real numbers,
+# `Fuzzer._start`), probability that a random real number not taken from the state is
+# multiplied by 10^k, k in MAGNITUDES (`Fuzzer.number`); KINDHML_FUZZ_MAGNITUDE=0: no trace
+# with magnitudes, as before 2026-12-17
+MAGNITUDE = float(os.environ.get("KINDHML_FUZZ_MAGNITUDE", "0.4"))
+MAGNITUDES = (-3, -2, -1, 1, 2, 3)
 
 
 class _TooSlow(Exception):
@@ -89,29 +95,62 @@ class Fuzzer:
         self._started: Dict[str, int] = {}  # stream -> traces started
         self._trace = seed                  # the seed of the current trace
         self._evaluations = 0               # bounded evaluations in the current trace
+        self._reals = draws_reals(system.program)
+        self._scaled = False                # whether the current trace has magnitudes
 
     def _start(self, stream: str):
         """Starts the next trace of `stream`: its draws come from a generator seeded by the
-        seed, the stream and the index of the trace in the stream (see the module docstring)."""
+        seed, the stream and the index of the trace in the stream (see the module docstring).
+
+        When the fuzzer draws real numbers and MAGNITUDE > 0, the traces of a stream alternate
+        (DESIGN.md Sect. 7.12): the trace 2k is the trace k of the fuzzer without magnitudes
+        (the same seed and draws), the trace 2k + 1 has magnitudes (`number`). So a state that
+        the fuzzer without magnitudes reaches in k traces is reached in 2k: the magnitudes at
+        most double the traces needed. With magnitudes in every trace instead, each random
+        real number scaled with probability 0.4, a trace with j random real numbers had none
+        scaled with probability 0.6^j: on lending_amm_real (4 users, 200 traces), no borrow
+        succeeded, against 9 without magnitudes, so the filter of the generated invariants
+        kept 96 candidates instead of 75, false ones left to Houdini, and
+        Liquidation_attack_exists, valid in 1,797 s before, stayed unknown in 3,600 s
+        (2026-12-17; found on this row)."""
         i = self._started.get(stream, 0)
         self._started[stream] = i + 1
-        self._trace = f"{self.seed}:{stream}:{i}"
+        mixed = MAGNITUDE > 0 and self._reals
+        self._scaled = mixed and i % 2 == 1
+        k = i // 2 if mixed else i
+        self._trace = f"{self.seed}:{stream}:{k}" + (":magnitudes" if self._scaled else "")
         self.rnd = random.Random(self._trace)
         self._evaluations = 0
+
+    @property
+    def alternates(self) -> bool:
+        """Whether the traces alternate between draws without and with magnitudes (`_start`)."""
+        return MAGNITUDE > 0 and self._reals
 
     # ------------------------------------------------------------ random values
 
     def number(self, t: S.Type, pool=()):
         """A random number of type t; half of the time, if `pool` (the positive numbers of
         the current state) is not empty, one of them, or its half or quarter: amounts that
-        fit the wallets and reserves make the transactions succeed more often."""
+        fit the wallets and reserves make the transactions succeed more often.
+
+        In a trace with magnitudes (`_start`), a real number not taken from the pool is
+        multiplied, with probability MAGNITUDE, by 10^k, k in MAGNITUDES, so that the states
+        have amounts of different orders (DESIGN.md Sect. 7.12): on lending_amm_real_v2
+        Liquidation_attack_exists, a counterexample needs a borrower whose collateral is at
+        most 0.2-0.8% of the T1 of the attacker; among the 7 states of the premise in 600 s of
+        traces, the smallest ratio was 0.33, while with these magnitudes (in every trace) 8 of
+        the 10 states of the premise were counterexamples (2026-12-17; found on this row)."""
         r = self.rnd
         if pool and r.random() < 0.5:
             v = Fraction(r.choice(pool)) / r.choice([1, 1, 2, 4])
             return v if t == S.REAL else int(v)
         if t == S.REAL:
-            return Fraction(r.choice([0, 1, 2, 3, 4, 6, 10, r.randint(0, 40)]),
-                            r.choice([1, 1, 1, 2, 4]))
+            v = Fraction(r.choice([0, 1, 2, 3, 4, 6, 10, r.randint(0, 40)]),
+                         r.choice([1, 1, 1, 2, 4]))
+            if self._scaled and r.random() < MAGNITUDE:
+                v *= Fraction(10) ** r.choice(MAGNITUDES)
+            return v
         n = r.choice([0, 1, 1, 2, 3, 4, 5, 7, 10, 100, r.randint(-2, 20)])
         return max(n, 0) if t == S.UINT else n
 
@@ -486,6 +525,15 @@ def _mentions(e, name: str) -> bool:
             if isinstance(x, S.Expr) and _mentions(x, name):
                 return True
     return False
+
+
+def draws_reals(program: S.Program) -> bool:
+    """Whether the fuzzer draws random real numbers: balances or parameters of type real
+    (`Fuzzer.number`); only then do magnitudes apply (`Fuzzer._start`)."""
+    def real(t: S.AnyType) -> bool:
+        return t == S.REAL or (isinstance(t, S.MapType) and t.value == S.REAL)
+    return real(program.balance_type) or any(real(x.type) for c in program.contracts
+                                             for p in c.procs for x in p.params)
 
 
 def _number_of(v, t: S.Type):

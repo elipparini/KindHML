@@ -302,7 +302,10 @@ def generate(program: S.Program, fuzzer: Fuzzer,
     properties = [r for r, _ in typed]
     ev = FormulaEvaluator(fuzzer.system, range(-1, 4))
     alive = list(properties)
-    deadline = time.time() + seconds
+    # when the traces alternate without and with magnitudes (`Fuzzer._start`), twice the time:
+    # the filter then sees about as many traces without magnitudes as before 2026-12-17, so it
+    # refutes the candidates that it refuted then (up to the speed of the machine)
+    deadline = time.time() + seconds * (2 if fuzzer.alternates else 1)
     while time.time() < deadline and alive:
         for _, st in fuzzer.traces("invariants"):
             if not all(st.constructed.values()):

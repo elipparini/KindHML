@@ -1328,6 +1328,20 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
     # (`enumeration.py`: integer programs, existentials over the arguments of calls); None if
     # they do not apply
     enum_formula = enumeration.prepare(program, prop)
+    # the tests of the premise before the exact checks of the fuzz task, by number of users
+    # (`extend.premise_test`, DESIGN.md Sect. 7.12); with the enumeration, its quick runs
+    # decide such states already
+    premise_tests: Dict[int, Optional[Callable]] = {}
+
+    def outside_premise(m: int, st) -> bool:
+        """Whether st, a state with m users, is outside the premise of the property: then it
+        is no counterexample, and gets no exact check."""
+        if not extend.PREMISE_FILTER or enum_formula is not None:
+            return False
+        if m not in premise_tests:
+            premise_tests[m] = extend.premise_test(prop, invs.checks_for(m).enc.system)
+        test = premise_tests[m]
+        return test is not None and not test(st)
 
     def exact(checks: Checks, literal: L.LExpr, budget: float,
               kept: Optional[dict] = None, cheap: bool = False,
@@ -1933,6 +1947,8 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                             # next round searches with it
                             cut_short = True
                             break
+                        if not cheap and outside_premise(m, st):
+                            continue
                         kept = {"literal": (None if cheap else
                                             state_literal(st, checks.enc.system, checks.enc)),
                                 "state": st}

@@ -75,6 +75,10 @@ REGION_SECONDS = 1.0
 # walks of the fuzzer towards the premise (`_PremiseDistance`, the source "premise" of
 # `Completion.candidates`); off with KINDHML_PREMISE_DISTANCE=0
 PREMISE_DISTANCE = os.environ.get("KINDHML_PREMISE_DISTANCE", "1") != "0"
+# the test of the premise before the exact checks of the fuzz task (`premise_test`, used by
+# `verify._rounds` for the properties that the enumeration does not cover); off with
+# KINDHML_PREMISE_FILTER=0
+PREMISE_FILTER = os.environ.get("KINDHML_PREMISE_FILTER", "1") != "0"
 
 
 def applicable(e: S.Expr) -> bool:
@@ -135,6 +139,39 @@ def premise(prop: S.Property) -> Optional[S.Expr]:
         if q.var in free(body):
             body = S.Quant("exists", q.var, q.type, body, nullable=q.nullable)
     return body
+
+
+def premise_test(prop: S.Property, system: System) -> Optional[Callable[[State], bool]]:
+    """A test of the premise of the property (`premise`) at a state of the interpreter, for
+    the exact checks of the fuzz task (DESIGN.md Sect. 7.12): False only at a state where the
+    premise is false, which is no counterexample (Lemma of Sect. 7.11); True if the
+    evaluation has unspecified values (an unguarded division). None if there is no premise,
+    or if its evaluation is not exact: a quantifier over numbers, which the evaluator bounds.
+    On lending_amm_real_v2 Liquidation_attack_exists, all 3,183 exact checks of a run (1200
+    s, about 0.6 s each) were at states outside the premise (2026-12-17)."""
+    goal = premise(prop)
+    if goal is None or not _finite_quantifiers(goal):
+        return None
+    evaluator = FormulaEvaluator(system, INT_DOMAIN)
+
+    def test(st: State) -> bool:
+        try:
+            return evaluator.holds(goal, [st])
+        except (ZeroDivisionError, KeyError, TypeError):
+            return True
+    return test
+
+
+def _finite_quantifiers(e: S.Expr) -> bool:
+    """Every quantifier of e ranges over a finite type (addresses, booleans, methods)."""
+    if isinstance(e, S.Quant) and e.type not in (S.ADDRESS, S.BOOL, S.METHOD):
+        return False
+    for name in getattr(e, "__dataclass_fields__", ()):
+        v = getattr(e, name)
+        for y in (v if isinstance(v, tuple) else (v,)):
+            if isinstance(y, S.Expr) and not _finite_quantifiers(y):
+                return False
+    return True
 
 
 def _conjuncts(e: S.Expr) -> List[S.Expr]:

@@ -26,7 +26,10 @@ def test_the_whole_debt_is_a_boundary_value_of_repay():
 
 def test_boundary_values_reach_a_full_repayment(monkeypatch):
     """Never_repaid fails only after pay(debt * rate): with boundary values the fuzzer finds a
-    candidate at once; without them, no seed of five found one in 10 s (2026-10-25)."""
+    candidate at once; without them, no seed of five found one in 10 s (2026-10-25). Without
+    the magnitudes of the random reals (`fuzz.MAGNITUDE`): with them, a random amount may be
+    33 * 10^-2, the whole debt 0.3 * 1.1 (2026-12-17)."""
+    monkeypatch.setattr(fuzz, "MAGNITUDE", 0)
     program, _ = V.load(REPAY)
     prop = program.prop("Never_repaid")
     found = Fuzzer(System.make(program, 1), "s1").candidates(prop, 10, limit=1)

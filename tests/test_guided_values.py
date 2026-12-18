@@ -5,6 +5,7 @@ amm_real_v4 Sandwich needs a small x)."""
 
 from fractions import Fraction
 
+from kindhml import fuzz
 from kindhml.builder import parse
 from kindhml.fuzz import Fuzzer
 from kindhml.model import System
@@ -25,7 +26,10 @@ def program():
     return check(parse(SOURCE))[0]
 
 
-def test_values_of_the_counterexample_to_induction_are_tried_first():
+def test_values_of_the_counterexample_to_induction_are_tried_first(monkeypatch):
+    # without the magnitudes of the random reals (`fuzz.MAGNITUDE`): with them, r may exceed
+    # 500, and the bounded evaluation finds x = 1/2 alone (2026-12-17)
+    monkeypatch.setattr(fuzz, "MAGNITUDE", 0)
     p = program()
     prop = p.prop("Small")
     target = {("C", "r"): Fraction(1)}
