@@ -13,3 +13,31 @@ lending_amm_real.sol,Liquidation_attack_any,true,the strategy of Liquidation_att
 lending_amm_real.sol,Liquidation_defence,true,repay the whole debt.
 lending_amm_real.sol,Borrow_safe,true,
 lending_amm_real.sol,Liquidation_only_unhealthy,true,
+lending_amm_real_v3.sol,Nonnegative,true,
+lending_amm_real_v3.sol,Spot_price,false,"a swap changes the reserves of the AMM, and Lending gets the new price only at the first swap of a later block."
+lending_amm_real_v3.sol,Reserves_backed,true,
+lending_amm_real_v3.sol,Health_non_interference_lending,true,only the AMM sets the price.
+lending_amm_real_v3.sol,Health_non_interference_amm,false,"the first swap of a block sends to Lending the price reached in an earlier block, which a sale of T1 may have lowered."
+lending_amm_real_v3.sol,No_theft,true,
+lending_amm_real_v3.sol,Net_worth_preserved,true,
+lending_amm_real_v3.sol,Swap_round_trip,false,"if the price of the AMM changed in an earlier block, the first swap of the block sends it to Lending, and the swap back does not restore p1."
+lending_amm_real_v3.sol,Liquidation_attack,false,"if p1 is the spot price of the AMM, it does not change within the block: b stays healthy and the liquidation reverts; the swaps restore the wallet of a."
+lending_amm_real_v3.sol,Liquidation_attack_exists,false,"if p1 is the spot price and the AMM made no swap yet (AMM.out0 == 0), p1 does not change within the block, so every liquidation of b reverts; a successful swap1 is undone by the swap0, and a reverting swap1 is followed by a reverting swap0."
+lending_amm_real_v3.sol,Liquidation_attack_any,false,"if p1 is the spot price of the AMM, it does not change within the block (the first swap sends p1 again): swaps do not increase Tokens.t0[a] + Tokens.t1[a] * p1 (r0 * r1 is constant), the calls of Lending by a keep its net worth, and its liquidations revert if every user is healthy."
+lending_amm_real_v3.sol,Liquidation_defence,true,repay the whole debt.
+lending_amm_real_v3.sol,Borrow_safe,true,
+lending_amm_real_v3.sol,Liquidation_only_unhealthy,true,
+lending_amm_real_v2.sol,Nonnegative,true,
+lending_amm_real_v2.sol,Spot_price,true,the AMM pushes its price whenever its reserves change.
+lending_amm_real_v2.sol,Reserves_backed,true,
+lending_amm_real_v2.sol,Health_non_interference_lending,true,only the AMM sets the price.
+lending_amm_real_v2.sol,Health_non_interference_amm,false,a sale of T1 to the AMM lowers the price of T1.
+lending_amm_real_v2.sol,No_theft,true,
+lending_amm_real_v2.sol,Net_worth_preserved,true,
+lending_amm_real_v2.sol,Swap_round_trip,false,"with the fee, the swap back returns fewer tokens T1 than were sold, and the price of Lending is not restored."
+lending_amm_real_v2.sol,Liquidation_attack,false,"the fees of the two swaps exceed the gain of the liquidation when the collateral of b is small (e.g. r0 = r1 = 1000, c1[b] = 1, debt[b] = 0.5)."
+lending_amm_real_v2.sol,Liquidation_attack_exists,false,"if the collateral of b is small compared with r1 (e.g. r0 = r1 = 1000, c1[b] = 1) and AMM.out0 == 0: selling x tokens T1 and buying back costs a at least 2 * (1 - 0.997^2) * r0 * x / (r1 + x), more than the liquidation can gain (at most c1[b] * p1, and about 1.3 * c1[b] * p1 * x / r1 for a small x)."
+lending_amm_real_v2.sol,Liquidation_attack_any,true,"a buys T1 (swap0(x), any x > 0): the price of Lending rises, and the net worth of a, who holds at least r1 tokens T1, grows by more than 0.997 * x."
+lending_amm_real_v2.sol,Liquidation_defence,true,repay the whole debt.
+lending_amm_real_v2.sol,Borrow_safe,true,
+lending_amm_real_v2.sol,Liquidation_only_unhealthy,true,

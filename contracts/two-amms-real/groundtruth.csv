@@ -8,3 +8,12 @@ two_amms_real.sol,Arbitrage,true,
 two_amms_real.sol,Arbitrage_exists,true,the amount of Arbitrage (or less).
 two_amms_real.sol,No_arbitrage,true,
 two_amms_real.sol,No_arbitrage_any_price,false,"when T1 is cheaper on AMM1, the strategy of Arbitrage gains."
+two_amms_real_v2.sol,Wallets_nonnegative,true,
+two_amms_real_v2.sol,Reserves1,true,
+two_amms_real_v2.sol,Reserves2,true,
+two_amms_real_v2.sol,Same_price,false,the pools are created with any reserves.
+two_amms_real_v2.sol,Independence,true,
+two_amms_real_v2.sol,Arbitrage,false,"the fees make the strategy unprofitable when the price gap is small (e.g. AMM1 (1000, 1000), AMM2 (1001, 1000))."
+two_amms_real_v2.sol,Arbitrage_exists,false,"if 0.997 * 0.997 * AMM1.r1 * AMM2.r0 <= AMM1.r0 * AMM2.r1, no amount gains: the T0 returned is concave in x, with slope at most 1 at 0 (e.g. AMM1 (1000, 1000), AMM2 (1001, 1000))."
+two_amms_real_v2.sol,No_arbitrage,true,the fees only lower the amounts paid by the swaps.
+two_amms_real_v2.sol,No_arbitrage_any_price,false,"when the price gap is large, the strategy of Arbitrage gains (e.g. AMM1 (10, 10), AMM2 (20, 10): x = 2.5 buys 1.99 tokens T1, which sell for 3.32)."

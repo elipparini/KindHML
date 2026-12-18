@@ -13,3 +13,31 @@ lending_amm_int.sol,Liquidation_attack_any,false,"rounding (the state of Liquida
 lending_amm_int.sol,Liquidation_defence,true,repay the whole debt.
 lending_amm_int.sol,Borrow_safe,true,
 lending_amm_int.sol,Liquidation_only_unhealthy,true,
+lending_amm_int_v3.sol,Nonnegative,true,
+lending_amm_int_v3.sol,Spot_price,false,"a swap changes the reserves of the AMM, and Lending gets the new price only at the first swap of a later block (e.g. r0 = r1 = 1000, swap0(1000) in the block where the AMM was created: r0 = 2000, r1 = 500, p1 = 1000)."
+lending_amm_int_v3.sol,Reserves_backed,true,
+lending_amm_int_v3.sol,Health_non_interference_lending,true,only the AMM sets the price.
+lending_amm_int_v3.sol,Health_non_interference_amm,false,"the first swap of a block sends to Lending the price reached in an earlier block, which a sale of T1 may have lowered."
+lending_amm_int_v3.sol,No_theft,true,
+lending_amm_int_v3.sol,Net_worth_preserved,true,
+lending_amm_int_v3.sol,Swap_round_trip,false,"rounding (e.g. r0 = r1 = 1, x = 1: the swap pays nothing, and the swap back of 0 reverts)."
+lending_amm_int_v3.sol,Liquidation_attack,false,"if p1 is exactly the spot price of the AMM, it does not change within the block: b stays healthy and the liquidation reverts; the swap back returns to a at most the tokens T1 it sold."
+lending_amm_int_v3.sol,Liquidation_attack_exists,false,"if p1 is exactly the spot price and the AMM made no swap yet (AMM.out0 == 0), p1 does not change within the block, so every liquidation of b reverts; the swap back returns to a at most the tokens T1 it sold, and a reverting swap1 is followed by a reverting swap0."
+lending_amm_int_v3.sol,Liquidation_attack_any,false,"if p1 is exactly the spot price of the AMM (e.g. r0 = 2, r1 = 1, p1 = 2000), it does not change within the block: swaps do not increase Tokens.t0[a] * 1000 + Tokens.t1[a] * p1 (r0 * r1 does not decrease), the calls of Lending by a keep its net worth, and its liquidations revert if every user is healthy."
+lending_amm_int_v3.sol,Liquidation_defence,true,repay the whole debt.
+lending_amm_int_v3.sol,Borrow_safe,true,
+lending_amm_int_v3.sol,Liquidation_only_unhealthy,true,
+lending_amm_int_v2.sol,Nonnegative,true,
+lending_amm_int_v2.sol,Spot_price,true,the AMM pushes its price whenever its reserves change.
+lending_amm_int_v2.sol,Reserves_backed,true,
+lending_amm_int_v2.sol,Health_non_interference_lending,true,only the AMM sets the price.
+lending_amm_int_v2.sol,Health_non_interference_amm,false,"a sale of T1 to the AMM lowers the price of T1 (e.g. r0 = 2, r1 = 1: a sale of 1 T1 pays nothing, and p1 falls from 2000 to 1000)."
+lending_amm_int_v2.sol,No_theft,true,
+lending_amm_int_v2.sol,Net_worth_preserved,true,
+lending_amm_int_v2.sol,Swap_round_trip,false,"rounding (e.g. r0 = r1 = 1, x = 1: the swap pays nothing, and the swap back of 0 reverts)."
+lending_amm_int_v2.sol,Liquidation_attack,false,"rounding and the fee (e.g. r0 = 2, r1 = 1, c1[b] = debt[b] = 1: the sale of 1 T1 pays nothing, and the liquidation of 0 and the swap back of 0 revert)."
+lending_amm_int_v2.sol,Liquidation_attack_exists,false,"rounding and the fee (e.g. r0 = 2, r1 = 1, c1[b] = debt[b] = 1, a holds one T0 and one T1: the only sale pays nothing and p1 falls to 1000; the liquidation of 1 seizes 1 T1, and a loses the T1 it sold)."
+lending_amm_int_v2.sol,Liquidation_attack_any,false,"rounding (the state of Liquidation_attack_exists, with AMM.out0 == 0: no three calls of a increase its net worth)."
+lending_amm_int_v2.sol,Liquidation_defence,true,repay the whole debt.
+lending_amm_int_v2.sol,Borrow_safe,true,
+lending_amm_int_v2.sol,Liquidation_only_unhealthy,true,
