@@ -30,11 +30,14 @@ Examples:
 
 ```
 python3 src/kindHML.py contracts/bank/bank.sol Additivity 2 60
-python3 src/kindHML.py contracts/vault/vault_v2.sol ALL 2 30 --cex
+python3 src/kindHML.py contracts/vault/vault_v2.sol ALL 2 30 --certificate certs
+python3 -m kindhml.certcheck certs        # from src/, or with PYTHONPATH=src
 ```
 
 A refuted property is reported as `invalid after N transactions`: `N` is the number of
 transactions of the counterexample found, from the initial state, constructor calls included.
+A counterexample of the fuzzer is printed with its initial state (the balances and the block
+number) and its transactions; one of Kind 2 or `reach` is printed so with `--certificate`.
 When the counterexample comes from bounded model checking (method `kind2-BMC`), no
 counterexample with the same number of users has fewer transactions; with the other methods
 (`reach`, `fuzz`, Kind 2's other engines), one may have.
@@ -42,8 +45,14 @@ counterexample with the same number of users has fewer transactions; with the ot
 Options:
 
 - `--only_lus`: only write the Lustre encoding.
-- `--cex`: print counterexamples. Kind 2 may need much longer to build a counterexample than
-  to find it, so a property can then need a larger budget.
+- `--certificate DIR`: write a certificate of each verdict into `DIR/<contract>/<property>/`
+  (`certificate.json`, `summary.txt`, and the obligations: Lustre programs or SMT-LIB
+  scripts), which `python -m kindhml.certcheck DIR` checks (`CERTIFICATES.md`): for invalid,
+  a counterexample, which the checker replays; for valid, a derivation (Houdini, checks on
+  free states, Kind 2, instances, cutoffs), whose obligations the checker builds again and
+  gives to Kind 2 or z3. Kind 2 may need much longer to build a counterexample than to find
+  it, so a property can then need a larger budget. In paired runs the option added 2-8% to the
+  time (`CERTIFICATES.md`, Sect. 8). Replaces `--cex` (removed 2026-12-18).
 - `--solvers S1,S2,...`: the SMT solvers of the checks. Known: `z3`, `cvc5`, `n2l2`
   (`$N2L2`, or `n2l2` / `n2l-rs` on the `PATH`) and `yicesqs` (`$YICESQS`, or `yicesqs` on the
   `PATH`). Default: the known ones installed. The tool decides which checks each solver gets

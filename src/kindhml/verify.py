@@ -11,6 +11,8 @@ from fractions import Fraction
 from typing import (Callable, Dict, FrozenSet, Generator, List, Optional, Sequence, Tuple,
                     Union)
 
+from . import certificate
+from . import derivation
 from . import kind2
 from .colors import PLAIN, Palette
 from . import lustre as L
@@ -209,6 +211,12 @@ class Outcome:
     users: Optional[int] = None      # a counterexample of the fuzzer: its number of users
                                      # (that of its side, unless guided by another side)
     stopped: bool = False            # Kind 2 stopped by its caller (`kind2_search`)
+    # a counterexample with a trace: its initial state (`certificate.initial_json`), printed
+    # with the trace, also without --certificate
+    initial: Optional[dict] = None
+    # with --certificate: the certificate of a verdict (`certificate.py`, CERTIFICATES.md), JSON
+    # values only (it crosses the pipes of `parallel.py`)
+    certificate: Optional[dict] = None
 
     @property
     def status(self) -> str:
@@ -239,6 +247,8 @@ class Outcome:
         scope = f" ({self.scope})" if self.scope else ""
         line = (f"{c.bold(self.prop.name)}: {what}{how}{scope} (ground truth:"
                 f" {c.groundtruth(self.groundtruth_check())})")
+        if self.initial:
+            line += f"\n    {c.cyan('initial state:')} {certificate.initial_line(self.initial)}"
         if self.trace:
             line += f"\n    {c.cyan('counterexample reached by:')} {self.trace}"
         if self.cti and self.status not in ("valid", "invalid"):
@@ -375,14 +385,16 @@ class _Lane:
 def verify(program: S.Program, prop: S.Property, n_users: Users, timeout: Optional[float],
            mode: str = DEFAULT_MODE, expand=DEFAULT_EXPAND, lus_path: Optional[str] = None,
            extra_args: Optional[List[str]] = None, solver: str = "auto",
-           cex: bool = False, strategy: str = "portfolio",
+           certify: bool = False, strategy: str = "portfolio",
            context: Optional[dict] = None, invgen: bool = True,
            user_invariants: bool = True, parameterized: bool = False,
            users_mode: Optional[str] = None, cores: Optional[int] = None,
            kind2_invariants: str = "none") -> Outcome:
     """Check one property within `timeout` seconds (None or 0: no limit, the search goes on until
     there is a verdict), for `n_users` users, or for every number of users if `n_users` is
-    ANY. With `cex`, an invalid property comes with a counterexample (slower). With `cores`
+    ANY. With `certify` (option --certificate), a verdict comes with its certificate
+    (`Outcome.certificate`, CERTIFICATES.md; slower: Kind 2 then builds its counterexamples,
+    and the refutation of a counterexample is computed again for its certificate). With `cores`
     N >= 2, the sides run in parallel on N CPUs of the affinity set of this process
     (`parallel.py`); otherwise in this process, one round each in turn.
 
@@ -397,7 +409,8 @@ def verify(program: S.Program, prop: S.Property, n_users: Users, timeout: Option
     lustre_subst.DEADLINE = time.time() + timeout if timeout else None
     try:
         return _verify(program, prop, n_users, timeout, mode, expand, lus_path, extra_args,
-                       solver, cex, strategy, context, invgen, user_invariants, parameterized,
+                       solver, certify, strategy, context, invgen, user_invariants,
+                       parameterized,
                        users_mode, cores, kind2_invariants)
     except EncodingTimeout as e:
         return Outcome(prop, kind2.PropertyResult(prop.name, "unknown"), [e.message])
@@ -405,7 +418,8 @@ def verify(program: S.Program, prop: S.Property, n_users: Users, timeout: Option
         lustre_subst.DEADLINE = saved
 
 
-def _verify(program, prop, n_users, timeout, mode, expand, lus_path, extra_args, solver, cex,
+def _verify(program, prop, n_users, timeout, mode, expand, lus_path, extra_args, solver,
+            certify,
             strategy, context, invgen, user_invariants, parameterized, users_mode,
             cores=None, kind2_invariants="none") -> Outcome:
     """`verify`, without the time limit of the encoders."""
@@ -423,16 +437,26 @@ def _verify(program, prop, n_users, timeout, mode, expand, lus_path, extra_args,
         with open(lus_path, "w") as f:
             f.write(lustre_for(program, prop, users, mode, expand, ghost_sums=ghost))
     if strategy == "kind2":
-        return kind2_search(prop, lustre_for(program, prop, n_users, mode, expand),
-                            timeout or None, extra_args, solver, cex,
-                            order=_strategy(program).auto_order)
+        o = kind2_search(prop, lustre_for(program, prop, n_users, mode, expand),
+                         timeout or None, extra_args, solver, certify,
+                         order=_strategy(program).auto_order)
+        if certify and o.status == "valid":
+            o.certificate = {"kind": "proof", "derivation": derivation.kind2(
+                n_users, kind2_method(o.result), o.solver, False, LEMMAS)}
+        if o.status == "invalid" and o.result.counterexample:
+            o.method = o.method or kind2_method(o.result)
+            o = _with_kind2_trace(o, o.result.counterexample,
+                                  Checks(program, n_users, mode, expand), program, certify,
+                                  _strategy(program).free)
+        return o
 
     def side(users: int, ghost: bool, goal: Optional[int], cut: Optional[Cutoff],
              **flags) -> _Side:
         s = _Side(users, ghost, goal, **flags)
         s.prop = prop
         s.make_gen = lambda lane=None: _rounds(program, prop, s, cut, context, start, deadline,
-                                               mode, expand, extra_args, solver, cex, invgen,
+                                               mode, expand, extra_args, solver, certify,
+                                               invgen,
                                                user_invariants, lane, kind2_invariants)
         s.gen = s.make_gen()
         # the lanes of the side, split off in this order: Kind 2, the proofs, the fuzzer; the
@@ -467,9 +491,10 @@ def _verify(program, prop, n_users, timeout, mode, expand, lus_path, extra_args,
         if (c is None or sh is not None) and users_mode == "combined":
             wit = _Side(cut.steps or 1, True, None, kind2=False, search=False, prop=prop)
             wit.gen = (_chain_rounds(program, prop, sh, context, mode, expand, invgen,
-                                     user_invariants, start, deadline, wit) if sh is not None
+                                     user_invariants, start, deadline, wit, certify)
+                       if sh is not None
                        else _witness_rounds(program, prop, context, mode, expand, invgen,
-                                            user_invariants, start, deadline, wit))
+                                            user_invariants, start, deadline, wit, certify))
         cc = c if users_mode == "combined" else None
         if coord is not None:
             return coord.drive(_AnyCombiner(program, prop, cut, cc, side, deadline, wit,
@@ -539,8 +564,8 @@ def _decided(o: Outcome) -> bool:
 
 def _witness_rounds(program: S.Program, prop: S.Property, context: dict, mode: str, expand,
                     invgen: bool, user_invariants: bool, start: float,
-                    deadline: Optional[float], side: Optional[_Side] = None
-                    ) -> Generator[None, None, Outcome]:
+                    deadline: Optional[float], side: Optional[_Side] = None,
+                    certify: bool = False) -> Generator[None, None, Outcome]:
     """Every number of users, a property without a cutoff: its instances with candidate
     witnesses of an existential over a method (`witness.instances`; DESIGN.md, Sect. 7.8)
     that have a cutoff and need no idle user (Cor. 7.8), checked on a free state with the
@@ -715,6 +740,9 @@ def _witness_rounds(program: S.Program, prop: S.Property, context: dict, mode: s
                            + (f", n < {low} by the proof with {_n(low)}, which holds for"
                               " fewer users" if low > 1 else "")
                            + f"; for the instance {text} of {prop.name}")
+                if certify:
+                    o.certificate = _instance_proof(invs, user_invariants, text, inst, u,
+                                                    premises[i], False, solver)
                 return o
             if status == "invalid":
                 if case is not None and i == 0:
@@ -736,8 +764,8 @@ def _witness_rounds(program: S.Program, prop: S.Property, context: dict, mode: s
 
 def _chain_rounds(program: S.Program, prop: S.Property, sh: chains.Shape, context: dict,
                   mode: str, expand, invgen: bool, user_invariants: bool, start: float,
-                  deadline: Optional[float], side: Optional[_Side] = None
-                  ) -> Generator[None, None, Outcome]:
+                  deadline: Optional[float], side: Optional[_Side] = None,
+                  certify: bool = False) -> Generator[None, None, Outcome]:
     """Every number of users, a chain of existentials over methods (`chains.py`; DESIGN.md,
     Sect. 7.9): instances in the order of `chains.Search`, each checked on a free state with the
     invariants of Houdini (the strongest premise set; z3 directly, else Kind 2), with the
@@ -764,6 +792,7 @@ def _chain_rounds(program: S.Program, prop: S.Property, sh: chains.Shape, contex
         yield
     search = chains.Search(program, prop, sh)
     cache: Dict[tuple, Optional[_DirectCases]] = {}
+    checked: dict = {}                  # the premises of the last check, and how it was done
 
     def check(inst: S.Property, b: float):
         """(status, solver, users of the check, a state where the instance is false or None,
@@ -779,6 +808,7 @@ def _chain_rounds(program: S.Program, prop: S.Property, sh: chains.Shape, contex
             status, _, solver, answer = _direct_check(checks, inst, premises, [], b, cache,
                                                       (inst.name,))
             values = None
+            checked.update(premises=premises, direct=status != "inapplicable")
             if status == "inapplicable":
                 lus, names = checks.property_check(inst, premises)
                 status, res, solver, _ = _free_run_cex(lus, names[0], b,
@@ -834,6 +864,10 @@ def _chain_rounds(program: S.Program, prop: S.Property, sh: chains.Shape, contex
                               " fewer users" if low > 1 else "")
                            + ("; its premise never holds" if inst is weak
                               else f"; for the instance {text} of {prop.name}"))
+                if certify:
+                    o.certificate = _instance_proof(
+                        invs, user_invariants, "its premise never holds" if inst is weak
+                        else text, inst, u, checked["premises"], checked["direct"], solver)
                 return o
             if inst is weak:
                 weak_open = status == "unknown"
@@ -861,6 +895,18 @@ def _chain_rounds(program: S.Program, prop: S.Property, sh: chains.Shape, contex
         yield
         budget *= 2
     return unknown
+
+
+def _instance_proof(invs: "_Invariants", user_invariants: bool, text: str, inst: S.Property,
+                    u: int, premises: List[str], by_z3: bool, solver: str) -> dict:
+    """With --certificate: the proof of the property by an instance proved on a free state of u
+    users (`_witness_rounds`, `_chain_rounds`), for every number of users: rule W over A over
+    F, A covering the numbers below its cutoff by Cor. 7.8 (the instance needs no idle
+    user)."""
+    f = derivation.free(derivation.houdini(invs, user_invariants), u, premises, by_z3, False,
+                        by_z3, solver)
+    return {"kind": "proof",
+            "derivation": derivation.instance(text, inst.formula, derivation.every([f]))}
 
 
 def _failed(prop: S.Property, status: str, message: str) -> Outcome:
@@ -948,6 +994,10 @@ class _CombinedCombiner:
             return None
         if s is self.exact:
             s.outcome.scope = _exact_scope(s.outcome, self.exact.users, self.why)
+        elif s.outcome.status == "valid" and _proof_of(s.outcome) is not None:
+            # with --certificate: a proof from L <= n on holds for n (rule C)
+            s.outcome.certificate = {"kind": "proof", "derivation": derivation.combined(
+                self.exact.users, _proof_of(s.outcome))}
         return s.outcome
 
     def final(self) -> Outcome:
@@ -959,6 +1009,12 @@ class _CombinedCombiner:
                        f" {self.param.users}")
             o.cti = o.cti or self.param.outcome.cti
         return o
+
+
+def _proof_of(o: Optional[Outcome]) -> Optional[dict]:
+    """The derivation of the proof certificate of `o`, if any (--certificate)."""
+    c = o.certificate if o is not None else None
+    return c["derivation"] if c is not None and c.get("kind") == "proof" else None
 
 
 def _drive_combined(param: Optional[_Side], exact: _Side, why: str) -> Outcome:
@@ -1000,6 +1056,8 @@ class _AnyCombiner:
         # the numbers of users m proved, each with the users M of its proof: M = m, or M > m
         # by Cor. 7.8 (for m >= L, covered by the proof of P, M = m)
         self.proved: Dict[int, int] = {}
+        # with --certificate: the derivations of those proofs, by M
+        self.derivations: Dict[int, dict] = {}
         try:
             self.downward = Scanner(System.make(program, 1)).idle_needed(prop.formula) == 0
         except OutOfFragment:
@@ -1037,6 +1095,8 @@ class _AnyCombiner:
         with its own number); their exact sides stop."""
         for m in ms:
             self.proved.setdefault(m, m if users is None else users)
+            if _proof_of(o) is not None:
+                self.derivations.setdefault(m if users is None else users, _proof_of(o))
             if self.exact.get(m) is not None and self.exact[m].outcome is None:
                 self.stop(self.exact[m])
                 self.exact[m].outcome = o
@@ -1065,6 +1125,20 @@ class _AnyCombiner:
         low, proved = self.low, self.proved
         if low is not None and all(m in proved for m in range(1, low)):
             v = self.param.outcome
+            if _proof_of(v) is not None:
+                # with --certificate: P's proof and those of the m < low (rule A)
+                below = [_proof_of(v)]
+                for big in sorted({proved[m] for m in range(1, low)}):
+                    d = self.derivations.get(big)
+                    if d is None:
+                        below = []
+                        break
+                    if all(d is not x for x in below):
+                        below.append(d)
+                v.certificate = ({"kind": "proof", "derivation": derivation.every(below)}
+                                 if below else
+                                 {"kind": "none", "note": "a proof for fewer users has no"
+                                                          " certificate"})
             v.scope = f"n >= {low} by invariants"
             more = sorted({proved[m] for m in range(1, low) if proved[m] != m})
             own = [m for m in range(1, low) if proved[m] == m and m not in more]
@@ -1163,7 +1237,7 @@ def _users_list(ms: List[int]) -> str:
 
 def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cutoff],
             context: dict, start: float, deadline: Optional[float], mode: str, expand,
-            extra_args: Optional[List[str]], solver: str, cex: bool, invgen: bool,
+            extra_args: Optional[List[str]], solver: str, certify: bool, invgen: bool,
             user_invariants: bool, lane: Optional[_Lane] = None,
             kind2_invariants: str = "none") -> Generator[None, None, Outcome]:
     """The check of a property with the users of `side`, in rounds: a generator that yields
@@ -1220,23 +1294,28 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
     code_sums_balance = BALANCE in summed_maps(S.Program(program.contracts, (),
                                                          program.balance_type))
 
-    def idle(final: Optional[Dict[str, object]], m: int) -> int:
-        """The largest number of idle users with the same balance in the final state of a
-        counterexample with m users (Lemma 7.6)."""
+    def idle_group(final: Optional[Dict[str, object]], m: int) -> Tuple[object, List[str]]:
+        """The largest group of users idle for the same balance b in the final state of a
+        counterexample with m users (Lemma 7.6; b = 0 if a sum of the balances matters): (b,
+        the users)."""
         if final is None:
-            return 0
+            return 0, []
         groups = idle_users(final, System.make(program, m))
-        return max((len(us) for b, us in groups.items() if b == 0 or not balance_sum),
-                   default=0)
+        return max(((b, list(us)) for b, us in groups.items() if b == 0 or not balance_sum),
+                   key=lambda g: len(g[1]), default=(0, []))
+
+    def idle(final: Optional[Dict[str, object]], m: int) -> int:
+        """The largest number of idle users with the same balance (`idle_group`)."""
+        return len(idle_group(final, m)[1])
 
     def normalized(final: Optional[Dict[str, object]], participants: Optional[set],
-                   m: int) -> Optional[Dict[str, object]]:
+                   m: int) -> Optional[Tuple[Dict[str, object], set]]:
         """The final state of the same counterexample in which the users that take no part
         in its transactions (not a sender, a called address or an argument; the address
         fields only hold such users) have initial balance 0: no transaction reads or
         changes their balances (unless the contracts sum the balances), so it is the final
-        state with their balances set to 0. None if the property is not false there (exact
-        check), or nothing changes."""
+        state with their balances set to 0; returned with these users. None if the property is
+        not false there (exact check), or nothing changes."""
         if final is None or participants is None or code_sums_balance:
             return None
         system = System.make(program, m)
@@ -1249,20 +1328,28 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
         out.update({f"s.balance.k_{u}": zero for u in moved})
         checks = invs.checks_for(m)
         literal = state_literal(state_from_values(out, system, checks.enc), system, checks.enc)
-        return out if exact(checks, literal, CONFIRM_SECONDS)[0] == "invalid" else None
+        return (out, moved) if exact(checks, literal, CONFIRM_SECONDS)[0] == "invalid" else None
 
     def extends(final: Optional[Dict[str, object]], participants: Optional[set],
-                m: int) -> Optional[str]:
+                m: int) -> Optional[Tuple[str, dict]]:
         """Why a counterexample with m users holds for every n >= m (Lemmas 7.5 and 7.6),
-        or None."""
+        or None: the text of the scope, and the extension of its certificate (CERTIFICATES.md,
+        Def. 3.1, item 7; "zeroed": the users whose initial balance is set to 0)."""
         if not dual:
-            return ""
-        if idle(final, m) >= need:
-            return f" ({idle(final, m)} idle users, {need} needed)"
-        moved = normalized(final, participants, m)
-        if moved is not None and idle(moved, m) >= need:
-            return (f" ({idle(moved, m)} idle users, with initial balance 0, {need}"
-                    f" needed)")
+            return "", {"lemma": "7.5"}
+        b, us = idle_group(final, m)
+        if len(us) >= need:
+            return (f" ({len(us)} idle users, {need} needed)",
+                    {"lemma": "7.6", "need": need, "balance": certificate.value_json(b),
+                     "idle": sorted(us)})
+        found = normalized(final, participants, m)
+        if found is not None:
+            moved, zeroed = found
+            b, us = idle_group(moved, m)
+            if len(us) >= need:
+                return (f" ({len(us)} idle users, with initial balance 0, {need} needed)",
+                        {"lemma": "7.6", "need": need, "balance": certificate.value_json(b),
+                         "idle": sorted(us), "zeroed": sorted(zeroed)})
         return None
 
     def proved_for(m: int) -> str:
@@ -1293,9 +1380,26 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 o.scope = proved_for(low)
             if checked is not None and checked != low:
                 o.scope += f"; property checked with {_n(checked)}"
-        elif o.status == "invalid" and (why := extends(final, participants, low)) is not None:
+        elif o.status == "invalid" and (ext := extends(final, participants, low)) is not None:
+            why, data = ext
             o.scope = f"counterexample with {_n(low)}, for every n >= {low}{why}"
             o.users_from = low
+            zeroed = data.get("zeroed", [])
+            zero = certificate.value_json(Fraction(0) if program.balance_type == S.REAL else 0)
+            if o.initial and zeroed:
+                # the trace that the lemma extends: the users outside it have balance 0
+                o.initial = {"balance": {a: (zero if a in zeroed else v)
+                                         for a, v in o.initial["balance"].items()},
+                             "block": o.initial["block"]}
+            if o.certificate is not None and o.certificate.get("kind") == "counterexample":
+                o.certificate["extension"] = data
+                if zeroed:
+                    system = invs.checks_for(low).enc.system
+                    certificate.zero_balances(o.certificate, zeroed, system)
+                    o.certificate["refutation"] = _refutation(
+                        program, invs.checks_for(low), prop,
+                        certificate.state_of(o.certificate["final"], system), CERTIFY_SECONDS,
+                        solvers_=free_solvers)
         elif o.status == "invalid" and goal is None:
             o.scope = f"counterexample with {_n(low)}"      # every n >= 1: a verdict
         elif o.status == "invalid" and low < goal:
@@ -1311,6 +1415,15 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                     else [f"no verdict with the cutoff {low}"])
             o.scope = "; ".join(head + notes[-1:])
         return o
+
+    def proof(o: Outcome, node: Callable[[], dict]) -> Outcome:
+        """With --certificate, a proof with the derivation `node()` (`derivation.py`)."""
+        if certify and o.status == "valid":
+            o.certificate = {"kind": "proof", "derivation": node()}
+        return o
+
+    def houdini(names: Optional[List[str]] = None, users_: Optional[int] = None) -> dict:
+        return derivation.houdini(invs, user_invariants, names, users_)
 
     # Houdini once per file: with the cutoffs of its steps in parameterized mode
     invs = _entry(context, program, cut.steps if ghost else users, mode, expand, invgen,
@@ -1560,17 +1673,44 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
             status, s = exact(checks, kept["literal"], end - time.time(), kept, enum=False)
         return status, s
 
-    def fuzz_found(txs: list, st, m: int, s: str, method: str = "fuzz") -> Outcome:
+    def fuzz_found(txs: list, st, m: int, s: str, method: str = "fuzz",
+                   kept: Optional[dict] = None) -> Outcome:
         """The outcome of a candidate of the fuzzer with m users refuted by its exact check
-        (method "extend": a state of the fuzzer completed by the solver, `extend.py`)."""
+        (method "extend": a state of the fuzzer completed by the solver, `extend.py`), with
+        the initial state of its trace (`fuzz.Trace.st0`), and with --certificate its
+        certificate (`kept`: that of the exact check, with its Kind 2 program if any)."""
         res = kind2.PropertyResult(prop.name, "invalid", len(txs), method, time.time() - start)
         named = {x for tx in txs for x in [tx.sender, tx.contract]
                  + [v for v in tx.args.values() if isinstance(v, str)]}
-        o = scoped(Outcome(prop, res, [], s, method,
-                           trace="; ".join(describe_tx(tx) for tx in txs)),
-                   m, final=state_paths(st, invs.checks_for(m).enc.system), participants=named)
+        system = invs.checks_for(m).enc.system
+        st0 = getattr(txs, "st0", None)
+        o = Outcome(prop, res, [], s, method, trace="; ".join(describe_tx(tx) for tx in txs))
+        if st0 is not None:
+            o.initial = certificate.initial_json(st0, system)
+        if certify:
+            o.certificate = fuzz_certificate(list(txs), st0, st, m, s, method, kept)
+        o = scoped(o, m, final=state_paths(st, system), participants=named)
         o.users = m
         return o
+
+    def fuzz_certificate(txs: list, st0, st, m: int, s: str, method: str,
+                         kept: Optional[dict]) -> dict:
+        """The certificate of a counterexample of the fuzzer (`fuzz_found`): its trace from
+        st0, replayed by the reference interpreter, must reach the state st of the fuzzer."""
+        checks = invs.checks_for(m)
+        system = checks.enc.system
+        if st0 is None:
+            return {"kind": "none", "note": "the trace of the fuzzer has no initial state"}
+        cert = certificate.counterexample(system, st0, txs, method)
+        final = certificate.replay(system, st0, txs)[-1]
+        if not certificate.same_state(final, st):
+            return {"kind": "none",
+                    "note": "the trace replayed from its initial state does not reach the state"
+                            " of the fuzzer (an error of the tool)"}
+        cert["refutation"] = _refutation(program, checks, prop, final, CERTIFY_SECONDS,
+                                         hint=s, lustre=(kept or {}).get("lustre"),
+                                         solvers_=free_solvers)
+        return cert
 
     budget = FIRST_BUDGET
     proof_open, target, engines, kind2_open = True, None, extra_args, side.kind2
@@ -1626,7 +1766,7 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
             cand[4] += 1
             status, s = exact(invs.checks_for(m), kept["literal"], left, kept)
             if status == "invalid":
-                o = fuzz_found(txs, st, m, s, kept.get("method", "fuzz"))
+                o = fuzz_found(txs, st, m, s, kept.get("method", "fuzz"), kept)
                 if o.status == "invalid":
                     return o
                 o.cti, last = last.cti, o
@@ -1656,6 +1796,22 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
             k2_lustre = lustre_for(program, prop, k2_users, mode, expand, ghost_sums=ghost,
                                    assumed=assumed, assume_as=kind2_invariants)
         return k2_lustre
+
+    def _kind2_proof(o: Outcome, m: int, ghost_: bool, inv: Optional[tuple]) -> dict:
+        """Rule K for a proof of Kind 2 with m users, with the invariants `inv` of Houdini
+        (names, users) asserted (rule H) or as a property; the Houdini may have run in the
+        proof lane, with the same candidates (`_entry`), the generated ones among the names
+        included."""
+        if inv is None:
+            return derivation.kind2(m, o.method, o.solver, ghost_, LEMMAS)
+        h = None
+        if kind2_invariants == "assert":
+            declared = {r.name for r in _declared(program, user_invariants)}
+            h = houdini(list(inv[0]), inv[1])
+            h["generated"] = sorted(set(h["generated"]) | {
+                n for n in inv[0] if n not in declared and n not in invs.checks.axioms})
+        return derivation.kind2(m, o.method, o.solver, ghost_, LEMMAS, list(inv[0]),
+                                kind2_invariants, user_invariants, h)
 
     def k2_stop() -> bool:
         """A lane of Kind 2, whose run has no invariants of Houdini: whether the proof lane
@@ -1714,8 +1870,11 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 status, _, s = _free_run(lus, names, b if left is None else min(b, left),
                                          free_solvers)
             if status == "valid":
-                return scoped(_valid(prop, "invariants", time.time() - start, s),
-                              max(invs._proved_users([]), u), u)
+                # Houdini has not ended: the premises are built-in facts only
+                return proof(scoped(_valid(prop, "invariants", time.time() - start, s),
+                                    max(invs._proved_users([]), u), u),
+                             lambda: derivation.free(houdini([], 1 if ghost else users), u,
+                                                     prem[i], split or d, w, d, s))
             if status == "invalid":
                 strongest = i == len(prem) - 1
                 todo[:] = [x for x in todo if x[2] != w or not (strongest or x[0] == i)]
@@ -1783,6 +1942,7 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 key = ("partial", text, u, i)
                 status, _, s, _ = _direct_check(checks_u, inst, prem, [], min(3 * pb, left),
                                                 direct_cases, key)
+                by_z3 = status != "inapplicable"
                 if status == "inapplicable":
                     if key not in programs:
                         programs[key] = checks_u.property_check(inst, prem)
@@ -1792,7 +1952,8 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 o = scoped(_valid(prop, "invariants", time.time() - start, s),
                            max(invs.users, u), u)
                 o.scope += f"; for the instance {text} of {prop.name}"
-                return o
+                return proof(o, lambda: derivation.instance(text, inst.formula, derivation.free(
+                    houdini(), u, prem, by_z3, False, by_z3, s)))
             if status == "invalid":
                 # the pairs of instance k with set index <= i: contiguous, up to this one
                 gone = sum(1 for x in partial if x[0] == k and x[4] <= i)
@@ -1840,7 +2001,8 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 return scoped(last, users)          # no task can decide for goal
             if task == "invariants" and invs.proved is not None:
                 if prop.invariant and invs.holds(prop.name):
-                    return scoped(_valid(prop, "inductive", time.time() - start), invs.users)
+                    return proof(scoped(_valid(prop, "inductive", time.time() - start),
+                                        invs.users), lambda: derivation.inductive(houdini()))
                 continue
             if task == "proof" and (not proof_open if invs.proved is not None
                                     else early is not None and not early[2]):
@@ -1902,7 +2064,8 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
             if task == "invariants":
                 _houdini_pass(invs, b, lane.publish if lane is not None else side.publish)
                 if invs.proved is not None and prop.invariant and invs.holds(prop.name):
-                    return scoped(_valid(prop, "inductive", time.time() - start), invs.users)
+                    return proof(scoped(_valid(prop, "inductive", time.time() - start),
+                                        invs.users), lambda: derivation.inductive(houdini()))
             elif task == "proof" and invs.proved is None:
                 # Houdini has not ended: the attempts without its invariants. Before
                 # 2026-12-03 the proof task waited for Houdini; on lending-amm (three
@@ -1963,8 +2126,10 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                         lus, names = programs[u, i, split, w]
                         status, refuted, s = _free_run(lus, names, b, free_solvers)
                     if status == "valid":
-                        return scoped(_valid(prop, "invariants", time.time() - start, s),
-                                      max(invs.users, u), u)
+                        return proof(scoped(_valid(prop, "invariants", time.time() - start, s),
+                                            max(invs.users, u), u),
+                                     lambda: derivation.free(houdini(), u, premises[i],
+                                                             split or d, w, d, s))
                     if status == "invalid":
                         # fewer premises refute it too: after the strongest, no attempt of
                         # this kind is left
@@ -2106,7 +2271,8 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                         status, s = (premise_state(checks, invs.fuzzer_for(m), st, left, kept)
                                      if cheap else exact(checks, kept["literal"], left, kept))
                         if status == "invalid":
-                            o = fuzz_found(txs, st, m, s + "+premise" if cheap else s)
+                            o = fuzz_found(txs, st, m, s + "+premise" if cheap else s,
+                                           kept=kept)
                             if o.status == "invalid":
                                 return o
                             o.cti, last = last.cti, o       # it does not extend: go on
@@ -2162,7 +2328,7 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                             # the completion that reached the state, in the solver of the
                             # outcome ("enumeration+premise")
                             o = fuzz_found(txs + [tx], nxt, users,
-                                           s + "+premise" if cheap else s, "extend")
+                                           s + "+premise" if cheap else s, "extend", kept)
                             if o.status == "invalid":
                                 return o
                             o.cti, last = last.cti, o
@@ -2179,14 +2345,20 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 # a property that needs idle users needs the whole final state (the target may
                 # leave out values, e.g. balances that the property does not read)
                 out = kind2.run(lus, b, solver="z3", extra_args=["--enable", "BMC"],
-                                cex=cex or dual)
+                                cex=certify or dual)
                 res = next((p for p in out.properties if p.name == "unreachable"), None)
                 if res and res.status == "invalid":
                     res.name, res.time = prop.name, time.time() - start
                     final = (final_values(res.counterexample) if res.counterexample
                              else {p: python_constant(v) for p, v in target.items()})
-                    o = scoped(Outcome(prop, res, out.errors, "z3", "reach", last.cti),
-                               target_users, final=final,
+                    o = Outcome(prop, res, out.errors, "z3", "reach", last.cti)
+                    if res.counterexample:
+                        # its trace and initial state; with --certificate, its certificate,
+                        # with an exact check at its final state
+                        o = _with_kind2_trace(o, res.counterexample,
+                                              invs.checks_for(target_users), program, certify,
+                                              free_solvers)
+                    o = scoped(o, target_users, final=final,
                                participants=(_participants(res.counterexample,
                                                            invs.checks_for(target_users)
                                                            .enc.system)
@@ -2198,7 +2370,7 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 lus = k2_program()
                 stop = (k2_stop if lane is not None and kind2_invariants != "none"
                         and k2_with is None else None)
-                o = kind2_search(prop, lus, b, engines, solver, cex, stop,
+                o = kind2_search(prop, lus, b, engines, solver, certify, stop,
                                  order=plan.auto_order)
                 if o.stopped:
                     continue                # the next run has the invariants of Houdini
@@ -2221,6 +2393,13 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 if o.status in ("valid", "invalid"):
                     o.method = kind2_method(o.result)
                     final, named = None, None
+                    if certify and o.status == "valid":
+                        o.certificate = {"kind": "proof",
+                                         "derivation": _kind2_proof(o, k2_users, ghost, k2_with)}
+                    if o.status == "invalid" and o.result.counterexample:
+                        o = _with_kind2_trace(o, o.result.counterexample,
+                                              invs.checks_for(k2_users), program, certify,
+                                              free_solvers)
                     if o.status == "invalid" and dual:
                         # without the lemmas, which BMC cannot prove: Kind 2 then stops at
                         # the counterexample instead of the time limit
@@ -2249,6 +2428,112 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 last = o
         yield                               # the end of a round: the other sides go on
         budget *= 2
+
+
+# with --certificate: at most this long for the refutation of a counterexample at its final
+# state (`_refutation`), also after the time limit of the property, since the certificate is
+# then required
+CERTIFY_SECONDS = 60.0
+
+
+def _refutation(program: S.Program, checks: Checks, prop: S.Property, st, budget: float,
+                hint: str = "", lustre: Optional[str] = None,
+                solvers_: Optional[Tuple[str, ...]] = None) -> dict:
+    """The refutation of `prop` at the reachable state st of the system of `checks`, for a
+    counterexample certificate (CERTIFICATES.md, Def. 3.1, item 6): {"method": m} with m
+    "enumeration" or "split" (the checker runs them again), or "kind2" or "z3", with the
+    solver and the values of the universal variables of the check ("universals") when the
+    solver gives them; "none" if no method decides within `budget`; "holds" if one finds the
+    property true there (then the counterexample is not one: an error of the tool).
+
+    `hint`, the solver label of the exact check that refuted the property (`exact` in
+    `_rounds`), gives the method: the enumeration and the split are not run again; z3 and
+    Kind 2 are, once, for the values of the universal variables (the exact checks do not
+    ask for them: most of their states satisfy the property). Without a hint (Kind 2 on the
+    transition system, `reach`), the methods in the order of `exact`; `lustre` is the program
+    of `Checks.concrete_check` at st, if already made."""
+    end = time.time() + budget
+    base = hint.split("+")[0]
+    if base == "enumeration":
+        return {"method": "enumeration"}
+    if base == SPLIT_SOLVER:
+        return {"method": "split"}
+    system, literal = checks.enc.system, None
+    enum_formula = enumeration.prepare(program, prop)
+    order = (["z3"] if base == DIRECT_SOLVER else ["kind2"] if base else []) \
+        + ["enumeration", "split", "z3", "kind2"]
+    for method in dict.fromkeys(order):
+        left = end - time.time()
+        if left <= 0.5:
+            break
+        r: Optional[bool] = None
+        if method == "enumeration":
+            if enum_formula is None:
+                continue
+            r, _ = enumeration.evaluate(enum_formula, system, st,
+                                        deadline=time.time() + left / 2)
+        elif method == "split":
+            if not (SPLIT and enum_formula is None and _has_method_variable(prop.formula)):
+                continue
+            r = Splitter(checks).check(prop, st, left / 2)
+            if r is False:
+                return {"method": "split"}
+        elif method == "z3":
+            literal = literal or state_literal(st, system, checks.enc)
+            try:
+                [query] = checks.direct_queries([checks.concrete_goal(prop, literal)],
+                                                free_state=False)
+            except (direct.NotApplicable, RecursionError):
+                continue
+            answer = query.run(left / 2)
+            if answer.status == "invalid":
+                return {"method": "z3", "solver": DIRECT_SOLVER,
+                        "universals": {k: certificate.value_json(v)
+                                       for k, v in answer.values.items()}}
+            r = True if answer.status == "valid" else None
+        else:
+            if lustre is None:
+                literal = literal or state_literal(st, system, checks.enc)
+                lustre = checks.concrete_check(prop, literal)
+            status, res, s, _ = _free_run_cex(lustre, prop.name, left, solvers_)
+            if status == "invalid":
+                inputs = _stream_inputs(res.counterexample if res else None)
+                return {"method": "kind2", "solver": s,
+                        "universals": {k: certificate.value_json(v)
+                                       for k, v in inputs.items()}}
+            r = True if status == "valid" else None
+        if r is False:
+            return {"method": method}
+        if r is True:
+            return {"method": "holds", "by": method}
+    return {"method": "none"}
+
+
+def _with_kind2_trace(o: Outcome, cex: list, checks: Checks, program: S.Program,
+                      certify: bool, solvers_: Optional[Tuple[str, ...]] = None) -> Outcome:
+    """`o`, a counterexample of Kind 2 on a transition system of `checks` (`kind2-*`,
+    `reach`), with its trace as transactions and its initial state (printed), and with
+    `certify` its certificate: the trace replayed by the reference interpreter, which must
+    reach the final state of Kind 2 (`kind2_matches`), and the refutation of the property
+    there (`_refutation`)."""
+    system = checks.enc.system
+    try:
+        st0, txs = certificate.kind2_trace(cex, system)
+    except ValueError as e:
+        if certify:
+            o.certificate = {"kind": "none", "note": f"no trace in the counterexample: {e}"}
+        return o
+    o.trace = "; ".join(certificate.describe_tx(tx) for tx in txs)
+    o.initial = certificate.initial_json(st0, system)
+    if certify:
+        cert = certificate.counterexample(system, st0, txs, o.method or "kind2")
+        final = certificate.replay(system, st0, txs)[-1]
+        cert["kind2_matches"] = certificate.same_state(final,
+                                                       certificate.kind2_final(cex, system))
+        cert["refutation"] = _refutation(program, checks, o.prop, final, CERTIFY_SECONDS,
+                                         solvers_=solvers_)
+        o.certificate = cert
+    return o
 
 
 def _participants(counterexample: list, system: System) -> set:

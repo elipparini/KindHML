@@ -48,6 +48,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
+from kindhml import certificate                      # noqa: E402
 from kindhml import cpu                              # noqa: E402
 from kindhml import fix_hash_seed                    # noqa: E402
 from kindhml import kind2                            # noqa: E402
@@ -348,6 +349,9 @@ def main():
     ap.add_argument("--color", choices=("auto", "always", "never"), default="auto",
                     help="colors on the screen (default: auto, on a terminal unless"
                          " $NO_COLOR is set); the log is never colored")
+    ap.add_argument("--certificate", default="", metavar="DIR",
+                    help="write the certificate of each verdict into"
+                         " DIR/<contract>/<property>/ (CERTIFICATES.md)")
     ap.add_argument("--csv", default="")
     ap.add_argument("--out", default="",
                     help="directory where the run is saved (results.csv, run.log, info.txt)")
@@ -464,7 +468,16 @@ def main():
                                    invgen=not args.no_invgen,
                                    user_invariants=not args.no_user_invariants,
                                    users_mode=args.users_mode, cores=args.cores,
-                                   kind2_invariants=args.kind2_invariants)
+                                   kind2_invariants=args.kind2_invariants,
+                                   certify=bool(args.certificate))
+                    if args.certificate:
+                        certificate.write(
+                            args.certificate, f, program, prop, out,
+                            request={"users": str(args.participants),
+                                     "users_mode": args.users_mode,
+                                     "strategy": args.strategy, "timeout": args.timeout},
+                            encoding={"mode": args.mode, "expand": list(expand),
+                                      "lemmas": not args.no_lemmas})
                     found = (out.groundtruth_check(), out.describe(), out.describe(C),
                              out.status, out.method, out.scope,
                              out.result.k if out.status == "invalid" else None)

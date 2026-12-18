@@ -231,7 +231,8 @@ Soundness gaps (DESIGN.md, Sect. 6):
   contract have default values) with the same initial and step checks, instead of assuming
   them.
 
-Certificates (the tool should justify each verdict):
+Certificates (the tool should justify each verdict; done 2026-12-18 with obligations only, see
+"Done (2026-12-18, with the user): certificates"):
 * invalid: the trace (replayable with the reference interpreter) and, at its last state,
   the values of the universally quantified variables that falsify the formula (from the
   model of the hoisted inputs), checkable by evaluation; when falsity at that state needs
@@ -1653,6 +1654,36 @@ DESIGN.md, "Solvers".
   `Health_non_interference` 417 to 175 s. Open: lending_int `Liquidation_defence`,
   lending_int_v2 `Liquidation_defence` (true: a case split), lending_real and _v3,
   lending_simple_int_v2 and _v4 `Liquidation_attack_any`.
+
+## Done (2026-12-18, with the user): certificates
+
+`CERTIFICATES.md` (definitions, rules, files, checker, exceptions, costs); `DESIGN.md`, Sect. 8
+(where the code builds them). Decisions of the user: valid verdicts get obligations only (Kind 2
+and the SMT solvers are trusted; proof objects maybe later); `--certificate DIR` replaces
+`--cex`; the initial state of a counterexample of the fuzzer is always printed; the proofs of
+Kind 2 on the transition system are checked by running Kind 2 again; the built-in facts become
+obligations (only with the option); the checker builds the obligations again and compares them
+with the saved files.
+* Counterexamples: initial state, transactions, final state, and a refutation at the final
+  state (evaluation, enumeration or split, or an obligation for Kind 2 or z3), with the
+  extension to more users when it applies; the checker replays them with the reference
+  interpreter.
+* Proofs: a derivation with the rules H (Houdini), F (free state), I (inductive), K (Kind 2),
+  W (instance, checked syntactically by `instances.py`), D (fewer users), C (combined), A
+  (every number of users); the obligations are made at the end, in a new process
+  (`PYTHONHASHSEED=0`; z3 orders the arguments of terms by the history of the process).
+* Gaps closed: the fuzzer dropped the initial state; Kind 2 and `reach` counterexamples were
+  not checked at their final state; valid verdicts had no premises, users or instance;
+  `any` kept only P's outcome; the built-in facts were not checked.
+* Runs (server, 60 s per property, 22 configurations of crafted contracts, bank, vault,
+  price-bet, amm-simple, additivity, lending-simple-real): every decided row has a certificate,
+  all accepted by `python -m kindhml.certcheck` (70: 55 proofs, 15 counterexamples; 34
+  counterexamples in an earlier run). Altered certificates are rejected
+  (`tests/test_proof_certificates.py`). Full suite: 2571 passed, 0 failed.
+* Costs: +2-8% of the wall time in paired runs (median 0.3 s to write a certificate; about
+  1 s per Kind 2 counterexample for its refutation); the checker takes 61% of the time of the
+  tool. Records: `runs/scratch-20261218/certificates/` (PHASE4.md, PHASE5.md; not in the
+  repository).
 
 ## Noted (2026-11-09, with the user): (a'), witnesses for weakened fuzz candidates
 

@@ -147,7 +147,9 @@ always builds the counterexample (the values of every stream of every function i
 and it cannot be interrupted while doing so. On `tests/contracts/calls.sol`
 Relay_never_reverts (three contracts), BMC finds the counterexample 7 s after the start,
 but the JSON answer is printed at 25 s; with a budget of 20 s the verdict was lost. JSON
-output is used only with `--cex`.
+output is used only where the values of a counterexample are needed: with `--certificate`
+(which replaced `--cex` on 2026-12-18), and inside the tool (the target of `reach`, the final
+state of a counterexample with ghost sums).
 
 ### Solvers
 
@@ -1787,3 +1789,43 @@ in 40 s); at a counterexample state it was unknown after 900 s. Its states of th
   x21_diff.py): at the 38 states decided by both, they agree (36 true, 2 false), and no
   property valid by the ground truth was found false at a state.
   Tests: `tests/test_split.py`.
+
+## 8. Certificates (`certificate.py`, `derivation.py`, `instances.py`, `certcheck.py`; 2026-12-18)
+
+The definitions, the rules of the derivations, the files and the checker are in
+`CERTIFICATES.md`; this section says where the tool builds them.
+
+* `--certificate DIR` (`src/kindHML.py`, `tests/run_all.py`) sets `certify` in `verify.verify`
+  and replaced `--cex`. Without it nothing is built: the combiners only find no derivation in
+  the outcomes. The initial state of a counterexample of the fuzzer is printed in any case
+  (`Outcome.initial`, from `fuzz.Trace.st0`, kept through `pending`, `extend` and `robust`).
+* Counterexamples. With the option, Kind 2 writes JSON counterexamples, translated by
+  `certificate.kind2_trace` (σ_0 from step 0, the transactions from the streams `t.*`); a trace
+  of the fuzzer is replayed by the reference interpreter (`fuzz_certificate`). Both record a
+  refutation at the final state (`_refutation`, at most `CERTIFY_SECONDS`), which `reach` and
+  Kind 2 did not check before.
+* Proofs. Each site of `_rounds`, `_witness_rounds`, `_chain_rounds` and of the strategy kind2
+  that returns valid stores a node of `derivation.py` (`free`, `inductive`, `kind2`,
+  `instance`, over `houdini`); `_CombinedCombiner.ended` adds a node C and
+  `_AnyCombiner.ended` a node A, with the derivations of the exact sides that it keeps in
+  `derivations` (before, only P's outcome survived). A node holds names and numbers only (the
+  users, the names of the premises and of the generated candidates, the instance as a
+  formula).
+* `certificate.write` builds the obligations once the verdict is known, from the contract and
+  the derivation (`derivation.obligation_files`), in a new process with `PYTHONHASHSEED=0`:
+  z3 orders the arguments of simplified terms by the history of the process. The obligations
+  of Houdini are made again from the final set of invariants, not taken from the runs, which
+  may have been made in another process or for another property. The built-in facts (Sect. 6)
+  become obligations here only.
+* `instances.implies` decides syntactically that an instance implies the property
+  (`CERTIFICATES.md`, Sect. 4.1); it accepts every instance of `witness.py`, `numwit.py`,
+  `chains.py` and `fuzz.weakened` in `tests/test_instances.py`.
+* The checker builds every obligation again and compares it with the saved file, computes
+  every claim again (cutoffs by `cutoff.py`), and runs Kind 2 or z3 on the obligations.
+* Costs (`CERTIFICATES.md`, Sect. 8): +2-8% of the wall time in paired runs of 22
+  configurations; the obligations (median 0.3 s per certificate, after the verdict) and the
+  refutation of Kind 2 counterexamples at their final state (about 1 s each, before it). Not
+  the default: about 250 KB of files per certificate.
+* Tests: `tests/test_certificates.py` (counterexamples), `tests/test_instances.py`,
+  `tests/test_proof_certificates.py` (proofs, and altered certificates that must be
+  rejected).

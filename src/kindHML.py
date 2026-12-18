@@ -17,6 +17,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from kindhml import certificate                      # noqa: E402
 from kindhml import cpu                              # noqa: E402
 from kindhml import fix_hash_seed                    # noqa: E402
 from kindhml import kind2                            # noqa: E402
@@ -26,7 +27,7 @@ from kindhml import verify as V                     # noqa: E402
 from kindhml.colors import palette                  # noqa: E402
 from kindhml.encode_formula import METHOD_COPIES, MODES, parse_expand   # noqa: E402
 from kindhml.errors import KindHMLError             # noqa: E402
-from kindhml.kind2 import SOLVERS, format_counterexample   # noqa: E402
+from kindhml.kind2 import SOLVERS                    # noqa: E402
 
 
 def main() -> int:
@@ -72,7 +73,10 @@ def main() -> int:
     ap.add_argument("--parameterized", dest="users_mode", action="store_const",
                     const="parameterized", help="the same as --users_mode parameterized")
     ap.add_argument("--only_lus", action="store_true", help="only generate the Lustre files")
-    ap.add_argument("--cex", action="store_true", help="print counterexamples")
+    ap.add_argument("--certificate", default=None, metavar="DIR",
+                    help="write the certificate of each verdict into"
+                         " DIR/<contract>/<property>/ (CERTIFICATES.md); its counterexamples"
+                         " are checked by python -m kindhml.certcheck DIR")
     ap.add_argument("--solvers", default=None, metavar="S1,S2,...",
                     help="the SMT solvers of the checks: z3, cvc5, n2l2, yicesqs, and the ones"
                          " defined with --solver_command (default: the known ones installed);"
@@ -200,7 +204,8 @@ def main() -> int:
         start_cpu = cpu.python_seconds() + (kind2.slice_cpu(os.getpid()) or 0)
         outcome = V.verify(program, prop, args.n_of_participants, args.timeout or None,
                            mode=args.mode, expand=expand, lus_path=lus_path,
-                           solver=args.solver, cex=args.cex, strategy=args.strategy,
+                           solver=args.solver, certify=args.certificate is not None,
+                           strategy=args.strategy,
                            context=context, invgen=not args.no_invgen,
                            user_invariants=not args.no_user_invariants,
                            users_mode=args.users_mode, cores=args.cores,
@@ -209,8 +214,16 @@ def main() -> int:
         smt_trace.finish_task(args.contract, prop.name, args.cores or 1)
         print(f"{name} - {outcome.describe(c)} "
               f"{c.dim(f'(cpu {used:.1f}s)')}", flush=True)
-        if args.cex and outcome.status == "invalid" and outcome.result.counterexample:
-            print(format_counterexample(outcome.result.counterexample, c=c), flush=True)
+        if args.certificate is not None:
+            began = time.time()
+            where = certificate.write(
+                args.certificate, args.contract, program, prop, outcome,
+                request={"users": str(args.n_of_participants), "users_mode": args.users_mode,
+                         "strategy": args.strategy, "timeout": timeout},
+                encoding={"mode": args.mode, "expand": list(expand),
+                          "lemmas": not args.no_lemmas})
+            print(f"{name} - {prop.name}: certificate {where} (written in"
+                  f" {time.time() - began:.1f}s)", flush=True)
         os.makedirs(args.out_results, exist_ok=True)
         with open(os.path.join(args.out_results, tag + ".out"), "w") as f:
             f.write(f"{name} - {outcome.describe()}\n")      # without colors
