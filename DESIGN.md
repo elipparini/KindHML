@@ -1669,3 +1669,44 @@ Liquidation_attack_exists (a fee on the AMM), undecided at 3600 s (LENDING-AMM.m
   (with 600 s of traces of the fuzzer alone: 0-2 counterexample states, with or without the
   alternation), and the 438 s were an early hit of the fixed sequence of seeds. Sect. 7.13
   decides it. Tests: `tests/test_fuzz_magnitudes.py`, `tests/test_premise_filter.py`.
+
+### 7.13 Robustness, and a local search on traces (2026-12-18)
+
+`robust.py`, `fuzz.Trace`, `Completion.local_states`, `premise_state` and `walks` in
+`verify._rounds`; switch KINDHML_LOCAL_SEARCH=0. Found on lending_amm_real_v2
+Liquidation_attack_exists (Sect. 7.12), undecided at 3,600 s.
+
+* The search towards the premise (Sect. 7.11) now runs on real programs too. On that row it
+  reached 837 states of the premise in 3,600 s, against 7 without it, but none was a
+  counterexample: the smallest ratio of the collateral of the borrower to the reserve r1 was
+  0.20, and the counterexamples need at most about 0.004-0.04. Its states came from few seeds
+  (50 values of r1), its walks only appended calls, and each state cost an exact check of up
+  to 1.5 s (z3).
+* Robustness (`Robustness.rho`) is a quantitative semantics of the bounded evaluation, as in
+  the falsification of temporal logics (Fainekos and Pappas, 2009): its sign is the truth value
+  of the formula, its size the margin of the comparisons, combined by min and max through the
+  connectives and quantifiers, through modalities by running the calls. A quantifier over
+  numbers ranges over K = 12 values made from the numbers of the state, times 10^-3 .. 10.
+  With the domains of the bounded evaluation, its sign is the truth of `FormulaEvaluator`
+  (tested on every property of lending_amm_real_v2, 2 users: no difference).
+* The robustness filters the states of the search towards the premise on real programs
+  (`premise_state`): the exact check only where it is negative. On that row (fuzzer alone),
+  every counterexample state had it negative, and 1-3% of the other states of the premise; it
+  costs about 90 ms there.
+* The local search (`LocalSearch`) is a hill climbing with restarts on traces: the objective is
+  the pair (distance to the premise, robustness of the property), lexicographically; the moves
+  change any call of the trace (insert, remove, change an argument, scale the amounts of one
+  sender by 10^k) or append one, then replay the trace from its initial state (`fuzz.Trace`)
+  and leave out the reverted calls. The restarts start at the seeds of the walks, mostly at
+  those whose orders of magnitude were taken least. It runs every other call of the walks of
+  the fuzz task.
+* Measures on that row, with the fuzzer and the walks alone (no exact checks, 60-180 s, 2 and 3
+  users): the walks reached about 15,000 states of the premise per minute, with 0-1
+  counterexamples; the local search from fresh traces never reached the premise (hill climbing
+  with one random move at a time: distance 2-4 after 50 moves); from the seeds, with the moves
+  on the whole trace, it reached counterexamples after 11-125 s, and most of its proposals
+  were counterexamples (e.g. 219 of 235); appending calls only, none. The decisive moves scale
+  the amounts of one user: a large pool next to a small borrower.
+* In the tool (8 cores): the row is refuted in 185 s, by a state of the local search (3 users,
+  19 transactions); 936 states of the premise were filtered out, 8 checked exactly.
+  Tests: `tests/test_robustness.py`.

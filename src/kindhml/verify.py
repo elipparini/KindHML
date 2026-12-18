@@ -30,6 +30,7 @@ from . import witness
 from . import chains
 from . import enumeration
 from . import extend
+from . import robust
 from .fuzz import Fuzzer, has_witness, locations, weakened as fuzz_weakened
 from .invariants import (UNGUARDED, Checks, describe_state, final_values, python_constant,
                          state_values, unguarded_variants)
@@ -1402,15 +1403,32 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 status, _, s = _free_run(lus, [prop.name], left, free_solvers)
         return status, s
 
+    robustness: Dict[int, robust.Robustness] = {}      # by `Checks` (number of users)
+
     def premise_state(checks: Checks, fuzzer: Fuzzer, st, budget: float,
                       kept: dict) -> Tuple[str, str]:
-        """The exact check of a state of the search towards the premise (`extend.py`): the
-        enumeration; if undecided, the filter of the random candidates (`Fuzzer.violates`,
-        the bounded evaluation) and, if it finds the property false there, the exact check
-        without the enumeration (Kind 2). The enumeration does not decide the
-        counterexamples of lending_int Liquidation_attack_any and Liquidation_defence, which
-        Kind 2 refutes; both rows were lost without this (2026-12-15)."""
+        """The exact check of a state of the search towards the premise (`extend.py`). On an
+        integer program: the enumeration; if undecided, the filter of the random candidates
+        (`Fuzzer.violates`, the bounded evaluation) and, if it finds the property false
+        there, the exact check without the enumeration (Kind 2). The enumeration does not
+        decide the counterexamples of lending_int Liquidation_attack_any and
+        Liquidation_defence, which Kind 2 refutes; both rows were lost without this
+        (2026-12-15). On a real program: the filter of the robustness (`robust.py`), then the
+        exact check, within PREMISE_EXACT_SECONDS."""
         end = time.time() + budget
+        if enum_formula is None:
+            # a real program: the exact check only where the robustness of the property, with
+            # numbers sampled from the state, is negative (`robust.py`). On
+            # lending_amm_real_v2 Liquidation_attack_exists, every counterexample among the
+            # states of the walks had it negative, and 1-3% of the others; it costs about 90
+            # ms, an exact check (z3) 1.5 s; without it, the exact checks of the walks
+            # reached 837 states of the premise in 3600 s, none a counterexample (2026-12-18)
+            if id(checks) not in robustness:
+                robustness[id(checks)] = robust.Robustness(checks.enc.system)
+            if not robustness[id(checks)].negative(prop.formula, st):
+                return "unknown", ""
+            kept["literal"] = state_literal(st, checks.enc.system, checks.enc)
+            return exact(checks, kept["literal"], min(budget, PREMISE_EXACT_SECONDS), kept)
         status, s = exact(checks, None, budget, kept, cheap=True)
         if status == "unknown" and end - time.time() > 1 \
                 and fuzzer.violates(prop, st, end - time.time()) and end - time.time() > 1:
@@ -1711,10 +1729,10 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 if not (searching and complete_on):
                     continue
                 if users not in completions:
-                    # towards the premise only when the exact checks are by enumeration
-                    # (cheap: most of its proposals satisfy the property)
-                    goal = (extend.premise(prop) if extend.PREMISE and enum_formula is not None
-                            else None)
+                    # towards the premise: its many states are checked cheaply first
+                    # (`premise_state`: by enumeration on integer programs, by the robustness
+                    # on real ones)
+                    goal = extend.premise(prop) if extend.PREMISE else None
                     comps = [extend.Completion.make(invs.checks_for(users), prop)]
                     if goal is not None:
                         comps.append(extend.Completion.make(invs.checks_for(users), prop, goal))
@@ -1904,15 +1922,24 @@ def _rounds(program: S.Program, prop: S.Property, side: _Side, cut: Optional[Cut
                 # int Liquidation_attack_any, 2026-12-14). In turn, walks towards the premise
                 # (the closest state of each, `_closest_states` with `_PremiseDistance`; one
                 # at distance 0 is a seed) and, once there are seeds, walks inside it
-                # (`_region`); their checks by enumeration only. On that row, the 2-user side
-                # gave the extend task 122 s of 1200 and the fuzz task 427 s (2026-12-15)
+                # (`_region`), and the local search from the seeds (`robust.py`); their
+                # checks are cheap first (`premise_state`). On that row, the 2-user side gave
+                # the extend task 122 s of 1200 and the fuzz task 427 s (2026-12-15)
                 region = next((c for c in completions.get(users, []) if c.goal is not None
                                and (c.toward is not None or c.seeds)), None)
 
                 def walks(f, t, region=region):
                     t = min(extend.REGION_SECONDS, t)
                     region.fuzz_turn += 1
-                    if region.seeds and (region.toward is None or region.fuzz_turn % 2):
+                    # every other call, the local search from the seeds (`robust.py`); if it
+                    # proposes nothing, the walks follow, since `_repeated` ends a search whose
+                    # call gives nothing
+                    if extend.LOCAL_SEARCH and region.fuzz_turn % 2 == 0:
+                        out = region.local_states(f, t)
+                        if out:
+                            return out
+                    region.walk_turn += 1
+                    if region.seeds and (region.toward is None or region.walk_turn % 2):
                         return [(txs + [tx], f.interp.step(st, tx)) for txs, st, tx in
                                 region._region(f, t)]
                     out = region._closest_states(f, f"fuzz:{prop.name}:premise",
@@ -2446,6 +2473,10 @@ def _repeated(search: Callable, fuzzer: Fuzzer, end: float):
         yield from found
 
 
+# at most for the exact check of a state of the search towards the premise on a real program
+# (`premise_state`): on lending_amm_real_v2, z3 decided its counterexamples in 0.5 s, and most
+# other states stayed undecided after 5 s (2026-12-16)
+PREMISE_EXACT_SECONDS = 1.5
 DIRECT_SOLVER = "z3/nlqsat"         # the solver of the checks of `direct.py`
 DIRECT_EXACT_SECONDS = 5.0          # at most for an exact check at a concrete state by z3
 

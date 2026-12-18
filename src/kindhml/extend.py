@@ -72,9 +72,14 @@ PREMISE = os.environ.get("KINDHML_PREMISE_COMPLETION", "1") != "0"
 REGION_STEPS = 4
 REGION_SEEDS = 1000
 REGION_SECONDS = 1.0
+SEED_CALLS = 4 * MAX_STEPS      # at most, besides the constructors, in a trace of a seed
 # walks of the fuzzer towards the premise (`_PremiseDistance`, the source "premise" of
 # `Completion.candidates`); off with KINDHML_PREMISE_DISTANCE=0
 PREMISE_DISTANCE = os.environ.get("KINDHML_PREMISE_DISTANCE", "1") != "0"
+# the local search from the states of the premise found by the walks (`robust.py`), every
+# other call of the walks of the fuzz task (`Completion.local_states`); off with
+# KINDHML_LOCAL_SEARCH=0
+LOCAL_SEARCH = os.environ.get("KINDHML_LOCAL_SEARCH", "1") != "0"
 # the test of the premise before the exact checks of the fuzz task (`premise_test`, used by
 # `verify._rounds` for the properties that the enumeration does not cover); off with
 # KINDHML_PREMISE_FILTER=0
@@ -407,6 +412,8 @@ class Completion:
         self.walks = 0
         self.region_found = 0
         self.fuzz_turn = 0                  # the walks of the fuzz task (`verify._rounds`)
+        self.walk_turn = 0                  # those towards the premise or inside it
+        self.local = None                   # the local search (`local_states`)
 
     @staticmethod
     def make(checks, prop: S.Property, goal: Optional[S.Expr] = None
@@ -550,14 +557,20 @@ class Completion:
         `seconds`: each new state of a walk that satisfies the goal is proposed (prefix,
         state, transaction) and becomes a seed. The solver reaches the states of the premise,
         which random traces rarely do; the walks then vary them cheaply (the interpreter
-        runs thousands of transactions per second), and the exact check decides each."""
+        runs thousands of transactions per second), and the exact check decides each. A walk
+        stops at `SEED_CALLS` calls: the new seeds extend the old ones, and on the AMM with real
+        numbers and 3 users their fractions grew past 4,300 digits within 2 minutes of walks
+        without checks (`_key` then raised ValueError, 2026-12-18)."""
         methods = [(c, p) for c, p in self.system.methods if p.name != S.CONSTRUCTOR]
         out: List[Tuple[List[Tx], State, Tx]] = []
         end = time.time() + seconds
+        longest = len(self.system.contracts) + SEED_CALLS
         while self.seeds and time.time() < end:
             txs, st = self.seeds[self.walks % len(self.seeds)]
             self.walks += 1
             for _ in range(REGION_STEPS):
+                if len(txs) >= longest:
+                    break
                 nxt = None
                 for _ in range(1 + RETRIES):
                     tx = fuzzer.transaction(*fuzzer.rnd.choice(methods), st)
@@ -573,6 +586,15 @@ class Completion:
                 txs, st = txs + [tx], nxt
         self.region_found += len(out)
         return out
+
+    def local_states(self, fuzzer, seconds: float) -> List[Tuple[List[Tx], State]]:
+        """The states proposed within `seconds` by the local search (`robust.LocalSearch`),
+        which restarts at the seeds."""
+        if self.local is None:
+            from .robust import LocalSearch
+            self.local = LocalSearch(fuzzer, self.prop, self.goal, self.seeds,
+                                     stream=f"local:{self.prop.name}")
+        return [(calls, st) for calls, st, _ in self.local.run(seconds)]
 
     # ------------------------------------------------------------------ queries
 

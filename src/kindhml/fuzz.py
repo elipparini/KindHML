@@ -79,6 +79,24 @@ def _alarm(signum, frame):
     raise _TooSlow()
 
 
+class Trace(list):
+    """The calls of a trace of the fuzzer (constructors first), with the initial state of the
+    trace (`st0`), which `+` keeps (the walks extend traces with `txs + [tx]`): the local
+    search (`robust.LocalSearch`) changes any call of a trace and replays it from st0."""
+    st0: Optional[State] = None
+
+    def __add__(self, other):
+        out = Trace(list.__add__(self, other))
+        out.st0 = self.st0
+        return out
+
+
+def _trace(txs: List[Tx], st0: State) -> Trace:
+    out = Trace(txs)
+    out.st0 = st0
+    return out
+
+
 class Fuzzer:
     def __init__(self, system: System, seed: str = "kindhml"):
         self.system = system
@@ -229,8 +247,8 @@ class Fuzzer:
 
     def traces(self, stream: str = "traces") -> Iterator[Tuple[List[Tx], State]]:
         """The states of the next random trace of `stream`, each with the transactions that
-        reach it: the constructors first, then up to 12 random transactions (reverted ones
-        left out).
+        reach it (a `Trace`, which knows the initial state of the trace): the constructors
+        first, then up to 12 random transactions (reverted ones left out).
 
         A random transaction that reverts is replaced by a new one, up to `RETRIES` times,
         before its step is given up. Most random transactions revert on contracts with many
@@ -253,7 +271,8 @@ class Fuzzer:
                                          for a in self.system.addresses if a != NULL},
                            self.rnd.choice([0, 1, 10]))
         txs: List[Tx] = []
-        yield list(txs), st
+        st0 = st
+        yield _trace(txs, st0), st
         pending = list(self.system.contracts)
         while pending:
             built = False
@@ -266,7 +285,7 @@ class Fuzzer:
                         txs.append(tx)
                         pending.remove(c)
                         built = True
-                        yield list(txs), st
+                        yield _trace(txs, st0), st
                         break
             if not (built and CTOR_PASSES):
                 break
@@ -283,7 +302,7 @@ class Fuzzer:
                 continue
             st = nxt
             txs.append(tx)
-            yield list(txs), st
+            yield _trace(txs, st0), st
 
     def candidates(self, prop: S.Property, seconds: float,
                    limit: int = 3) -> List[Tuple[List[Tx], State]]:
